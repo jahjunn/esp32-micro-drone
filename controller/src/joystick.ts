@@ -74,10 +74,7 @@ export class VirtualStick {
 
   public setThrottleZero(): void {
     if (!this.springY) {
-      this.normY = 1.0; // 屏幕最底部对应 throttle = 0.0
-      this.startNormY = 1.0;
-      this.renderKnob();
-      this.onChange();
+      this.resetAllAxes(); // 旧触点的后续移动不能恢复归零前的油门
     }
   }
 

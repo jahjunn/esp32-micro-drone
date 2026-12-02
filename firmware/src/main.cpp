@@ -22,6 +22,7 @@
 #include "config.h"
 #include "flight/controller.h"
 #include "flight/heartbeat.h"
+#include "flight/loop_timing.h"
 #include "comm/protocol.h"
 #include "comm/ble_server.h"
 #include "drivers/mpu6050.h"
@@ -46,6 +47,7 @@ typedef struct {
 } SharedTelem_t;
 
 static portMUX_TYPE      s_telem_mux       = portMUX_INITIALIZER_UNLOCKED;
+static LoopTiming_t      s_timing_window   = {}; // protected by s_telem_mux
 static SharedTelem_t     s_telem_snap      = {
     FLIGHT_STATE_LOCKED, 0.0f, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}, 0U, true, false, {0.0f, 0.0f, 0.0f}
 };
@@ -72,13 +74,17 @@ static void vControlTask(void *pvParameters) {
     (void)pvParameters;
 
     int64_t  prev_step_us   = esp_timer_get_time();
+    bool     have_prev_wake = false;
 
     for (;;) {
         // 阻塞等待精确 2500 us 周期信号，空闲 CPU 期间释放给 Core1 IDLE（保障 Watchdog 喂狗）
         uint32_t notifications = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10));
 
         int64_t now_us = esp_timer_get_time();
-        float   dt_sec = (float)(now_us - prev_step_us) * 1e-6f;
+        int64_t elapsed_us = now_us - prev_step_us;
+        int64_t period_us = have_prev_wake ? elapsed_us : -1;
+        float   dt_sec = (float)elapsed_us * 1e-6f;
+        have_prev_wake = true;
         prev_step_us   = now_us;
 
         // 1. 无阻塞读取 Core0 BLE 最新遥控指令与指令包龄 (<1us)
@@ -92,11 +98,12 @@ static void vControlTask(void *pvParameters) {
         // 3. 若启动阶段 MPU6050 硬件失联，严禁输出任何电机 PWM 并锁死报错
         if (!s_imu_boot_ok) {
             motor_out_stop_all();
+            uint32_t exec_us = timing_us(esp_timer_get_time() - now_us);
             portENTER_CRITICAL(&s_telem_mux);
             s_telem_snap.state       = FLIGHT_STATE_FAILSAFE;
             s_telem_snap.vbat_v      = vbat_v;
             s_telem_snap.motors      = { 0.0f, 0.0f, 0.0f, 0.0f };
-            s_telem_snap.loop_us     = (uint16_t)(esp_timer_get_time() - now_us);
+            s_telem_snap.loop_us     = loop_timing_record(&s_timing_window, period_us, exec_us, notifications);
             s_telem_snap.calibrating = false;
             s_telem_snap.imu_ok      = false;
             portEXIT_CRITICAL(&s_telem_mux);
@@ -149,7 +156,7 @@ static void vControlTask(void *pvParameters) {
         s_ctrl_heartbeat_ms = output_ms;
         portEXIT_CRITICAL(&s_motor_mux);
 
-        uint16_t exec_us = (uint16_t)(esp_timer_get_time() - now_us);
+        uint32_t exec_us = timing_us(esp_timer_get_time() - now_us);
 
         // 7. 原子发布最新遥测快照给 Core0
         portENTER_CRITICAL(&s_telem_mux);
@@ -157,7 +164,7 @@ static void vControlTask(void *pvParameters) {
         s_telem_snap.vbat_v      = s_fc.vbat_filtered > 0.1f ? s_fc.vbat_filtered : vbat_v;
         s_telem_snap.attitude    = s_fc.attitude;
         s_telem_snap.motors      = motors;
-        s_telem_snap.loop_us     = exec_us;
+        s_telem_snap.loop_us     = loop_timing_record(&s_timing_window, period_us, exec_us, notifications);
         s_telem_snap.calibrating = controller_is_calibrating(&s_fc);
         s_telem_snap.imu_ok      = imu_runtime_ok;
         s_telem_snap.gyro_bias   = s_fc.gyro_bias;
@@ -187,9 +194,15 @@ static void vCommTask(void *pvParameters) {
         // [F-03] 2. 安全处理 BLE 断连后的延迟重广播（运行在 Core0 任务上下文，远离 GATT 回调）
         ble_comm_poll();
 
+        bool report_due = ++diag_div >= 40U;
         SharedTelem_t snap;
+        LoopTiming_t timing;
         portENTER_CRITICAL(&s_telem_mux);
         snap = s_telem_snap;
+        if (report_due) {
+            timing = s_timing_window;
+            s_timing_window = {};
+        }
         portEXIT_CRITICAL(&s_telem_mux);
 
         if (!ctrl_alive) {
@@ -215,8 +228,12 @@ static void vCommTask(void *pvParameters) {
         }
 
         // 6. 每 2 秒 (40 拍 @ 20Hz) 串口打印一次健康状态，方便 USB 台架联调
-        if (++diag_div >= 40U) {
+        if (report_due) {
             diag_div = 0U;
+            Serial.printf("[TIMING] samples=%lu period_last_us=%lu period_max_us=%lu exec_max_us=%lu backlog_ticks=%lu wait_timeouts=%lu\n",
+                          (unsigned long)timing.samples, (unsigned long)timing.last_period_us,
+                          (unsigned long)timing.max_period_us, (unsigned long)timing.max_exec_us,
+                          (unsigned long)timing.backlog_ticks, (unsigned long)timing.wait_timeouts);
             if (!ctrl_alive) {
                 Serial.println("[ERR] Core1 control task heartbeat timeout (>200ms)! Motors stopped.");
             } else if (!snap.imu_ok) {

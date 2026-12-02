@@ -33,12 +33,15 @@
 // 陀螺仪开机静止校准参数
 #define CTRL_GYRO_CAL_SAMPLES     200U                           // 静止采样 200 拍（400Hz 下为 0.5 秒）
 #define CTRL_GYRO_CAL_MOTION_RAD  0.15f                          // 校准期间最大允许峰峰值 [rad/s]
+// MPU-6050 specification §6.1: initial zero-rate tolerance per axis at 25 °C.
+#define CTRL_GYRO_CAL_MAX_BIAS    (20.0f * (float)M_PI / 180.0f)
 #define CTRL_IMU_FAILURE_SAMPLES 40U                            // 连续 40 拍无效 IMU 数据触发锁存急停（名义 100ms）
 
 typedef struct {
     // 传感器三轴二阶巴特沃斯低通滤波器（0:X, 1:Y, 2:Z）
     BiquadLPF_t  gyro_lpf[3];      // 角速度滤波器状态 [rad/s]
     BiquadLPF_t  accel_lpf[3];     // 比力加速度滤波器状态 [g]
+    bool         accel_lpf_primed;
 
     // 陀螺仪静态零偏与在线静止校准状态机 [rad/s]
     Vector3_t    gyro_bias;
@@ -111,6 +114,7 @@ static inline void controller_init(FlightController_t *fc) {
     fc->gyro_bias.y     = 0.0f;
     fc->gyro_bias.z     = 0.0f;
     fc->gyro_calibrated = false;
+    fc->accel_lpf_primed = false;
     controller_reset_gyro_cal(fc);
 
     fc->vbat_filtered   = 0.0f;
@@ -187,9 +191,13 @@ static inline bool controller_calibrate_gyro_sample(FlightController_t *fc, Vect
 
     if (fc->cal_count >= CTRL_GYRO_CAL_SAMPLES) {
         float inv_n = 1.0f / (float)CTRL_GYRO_CAL_SAMPLES;
-        fc->gyro_bias.x     = fc->cal_sum.x * inv_n;
-        fc->gyro_bias.y     = fc->cal_sum.y * inv_n;
-        fc->gyro_bias.z     = fc->cal_sum.z * inv_n;
+        Vector3_t mean = {fc->cal_sum.x * inv_n, fc->cal_sum.y * inv_n, fc->cal_sum.z * inv_n};
+        if (fabsf(mean.x) > CTRL_GYRO_CAL_MAX_BIAS || fabsf(mean.y) > CTRL_GYRO_CAL_MAX_BIAS ||
+            fabsf(mean.z) > CTRL_GYRO_CAL_MAX_BIAS) {
+            controller_reset_gyro_cal(fc);
+            return false;
+        }
+        fc->gyro_bias = mean;
         fc->gyro_calibrated = true;
         return true;
     }
@@ -298,10 +306,11 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     }
 
     // 开机第 1 拍：直接用首帧加速度预充电 LPF 记忆槽，消除从 0g 爬升到 1g 的冷启动阶跃延迟
-    if (fc->tick == 0U) {
+    if (accel_valid && !fc->accel_lpf_primed) {
         biquad_reset_to(&fc->accel_lpf[0], raw_accel_frd.x);
         biquad_reset_to(&fc->accel_lpf[1], raw_accel_frd.y);
         biquad_reset_to(&fc->accel_lpf[2], raw_accel_frd.z);
+        fc->accel_lpf_primed = true;
     }
 
     // 【步骤 1：扣除陀螺仪静态零偏，并分别过 80Hz (Gyro) 与 40Hz (Accel) 二阶巴特沃斯低通滤波器】

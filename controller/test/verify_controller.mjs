@@ -130,6 +130,11 @@ assert.equal(engagedDirect.engaged, true);
 assert.equal(engagedDirect.throttle, 0.0);
 const midDirect = computeDirectThrottle(0.0, engagedDirect.throttle, engagedDirect.engaged);
 assert.equal(midDirect.throttle, 0.5, 'Direct mode reaches exact 50% hover cleanly after takeover');
+assert.deepEqual(computeDirectThrottle(-1, 0.65, false), { throttle: 0.65, engaged: false },
+  'Low physical stick cannot capture an airborne throttle');
+assert.equal(computeDirectThrottle(0.28, 0.65, false).engaged, true);
+assert.equal(computeDirectThrottle(-0.85, 0.04, false).engaged, false,
+  'Takeover from idle must stay inside the idle band');
 console.log('[PASS] 4. Gamepad §7 explicit deadzone 0.0 & zero-jump incremental/soft-takeover throttle verified');
 
 // 5. 验证离线仿真器 Quad-X FRD 混控符号 & 12% 怠速 & E-02 分级保护 & §6 低压单向锁存
@@ -155,6 +160,12 @@ res = sim.step(buildControlInput(
 ));
 assert.equal(res.state, FlightState.ARMED);
 assert.deepEqual(res.motors, [MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT]);
+sim.rollDeg = 8;
+const idleStick = { throttle: 0.04, roll: 1, pitch: -1, yaw: 1, armed: true, kill: false, halfRate: false };
+for (let i = 0; i < 50; i++) res = sim.step(idleStick);
+assert.deepEqual([res.rollDeg, res.pitchDeg, res.yawDeg], [8, 0, 0],
+  'Idle on a tilted surface cannot follow sticks with four identical motor outputs');
+sim.rollDeg = 0;
 
 // 前推右摇杆 (+1.0 -> FRD -1.0 -> 后侧电机 M2, M3 高于前侧 M1, M4)
 res = sim.step(buildControlInput(
@@ -162,6 +173,11 @@ res = sim.step(buildControlInput(
   { armed: true, kill: false, halfRate: false, rollTrimDeg: 0, pitchTrimDeg: 0 }
 ));
 assert.ok(res.motors[1] > res.motors[0] && res.motors[2] > res.motors[3], 'Forward pitch stick boosts rear M2/M3 in QuadSimulator');
+assert.ok(res.pitchDeg < 0 && res.pitchDeg > -1, 'Motor lag limits first-step rotation');
+for (let i = 0; i < 100; i++) res = sim.step(fwdInput);
+assert.ok(Math.abs(res.pitchDeg + CTRL_TILT_STANDARD_DEG) < 1, 'Feedback tracks sustained pitch');
+for (let i = 0; i < 100; i++) res = sim.step({ ...fwdInput, pitch: 0 });
+assert.ok(Math.abs(res.pitchDeg) < 1, 'Centered stick returns pitch to level');
 
 // E-02：75° 阵风救机（不死机、右电机 M1/M2 大于左电机 M3/M4 回正、滞回 52° 保持计数、回 30° 清零）
 sim.reset();
@@ -219,9 +235,13 @@ sim.step(buildControlInput(
 ));
 sim.vbatV = 3.20;
 res = sim.step(flyInput, true);
+assert.equal(res.state, FlightState.ARMED, 'One 20 ms voltage dip cannot latch landing');
+assert.ok(Math.abs(res.vbatV - (3.2 + 0.75 * 0.98 ** 8)) < 1e-6);
+for (let i = 0; i < 15; i++) res = sim.step(flyInput, true);
 assert.equal(res.state, FlightState.LOWBAT_LAND);
 sim.vbatV = 3.95; // 电压回弹
-res = sim.step(flyInput, true);
+for (let i = 0; i < 30; i++) res = sim.step(flyInput, true);
+assert.ok(res.vbatV > 3.9);
 assert.equal(res.state, FlightState.LOWBAT_LAND, 'LOWBAT_LAND remains sticky even when VBAT rebounds to 3.95V');
 res = sim.step(buildControlInput(
   { throttle: 0.0, yawRight: 0, rollRight: 0, pitchForward: 0 },

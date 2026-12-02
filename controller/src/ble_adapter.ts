@@ -24,7 +24,7 @@ import {
   encodeControlFrame,
   decodeTelemetryFrame,
 } from './protocol.ts';
-import { QuadSimulator, SAFETY_TIMEOUT_MS } from './flight_logic.ts';
+import { QuadSimulator } from './flight_logic.ts';
 
 export type ConnectionMode = 'disconnected' | 'connecting' | 'ble-web' | 'ble-native' | 'simulator';
 
@@ -89,7 +89,8 @@ export class UavBleController {
   // 50Hz 定时发送引擎状态
   private txTimerId: ReturnType<typeof setInterval> | null = null;
   private txSeq = 0;
-  private txInFlight = false;
+  private txInFlight: Promise<void> | null = null;
+  private killBurstActive = false;
   private txCountInWindow = 0;
   private txWindowStartMs = performance.now();
   private measuredTxHz = 0;
@@ -98,6 +99,10 @@ export class UavBleController {
   private sim = new QuadSimulator();
   private simSeq = 0;
   private simControlLostUntil = 0;
+  private simLastRxMs = -Infinity;
+  private simLastCommand: ControlInputState = {
+    throttle: 0, roll: 0, pitch: 0, yaw: 0, armed: false, kill: false, halfRate: false,
+  };
 
   private getInputCallback: () => ControlInputState;
 
@@ -176,6 +181,8 @@ export class UavBleController {
     this.disconnect();
     this.sim.reset();
     this.simControlLostUntil = 0;
+    this.simLastRxMs = -Infinity;
+    this.simLastCommand = { ...this.simLastCommand, armed: false, throttle: 0 };
     this.setMode('simulator', `${UAV_BLE_DEVICE_NAME} (仿真闭环)`);
     this.start50HzLoop();
   }
@@ -210,6 +217,9 @@ export class UavBleController {
    * 立即连发 3 帧紧急急停包（KILL Switch 最高优先级）
    */
   public async sendEmergencyKillBurst(): Promise<void> {
+    if (this.killBurstActive || this.mode === 'disconnected' || this.mode === 'connecting') return;
+    const epoch = this.connectionEpoch;
+    this.killBurstActive = true;
     const killInput: ControlInputState = {
       throttle: 0,
       roll: 0,
@@ -220,37 +230,20 @@ export class UavBleController {
       halfRate: false,
     };
 
-    for (let i = 0; i < 3; i++) {
-      const frame = encodeControlFrame(killInput, this.txSeq);
-      this.txSeq = (this.txSeq + 1) & 0xff;
-      this.callbacks.onTxFrame(frame, this.measuredTxHz);
-
-      const frameView = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-
-      if (this.mode === 'ble-web' && this.webCtrlChar) {
-        try {
-          if (this.webCtrlChar.writeValueWithoutResponse) {
-            await this.webCtrlChar.writeValueWithoutResponse(frameView);
-          } else {
-            await this.webCtrlChar.writeValue(frameView);
-          }
-        } catch {
-          // 忽略单帧发送冲突
+    try {
+      if (this.txInFlight) await this.txInFlight;
+      for (let i = 0; i < 3 && epoch === this.connectionEpoch; i++) {
+        const frame = encodeControlFrame(killInput, this.txSeq);
+        this.txSeq = (this.txSeq + 1) & 0xff;
+        this.callbacks.onTxFrame(frame, this.measuredTxHz);
+        if (this.mode === 'simulator') {
+          if (i === 0) this.stepSimulator(killInput);
+        } else {
+          await this.writeControlFrame(frame);
         }
-      } else if (this.mode === 'ble-native' && this.capBle && this.capDeviceId) {
-        try {
-          await this.capBle.writeWithoutResponse(
-            this.capDeviceId,
-            UAV_BLE_SERVICE_UUID,
-            UAV_BLE_CHAR_CTRL_UUID,
-            frameView
-          );
-        } catch {
-          // 忽略单帧发送冲突
-        }
-      } else if (this.mode === 'simulator') {
-        this.stepSimulator(killInput);
       }
+    } finally {
+      if (epoch === this.connectionEpoch) this.killBurstActive = false;
     }
   }
 
@@ -379,7 +372,8 @@ export class UavBleController {
   private start50HzLoop(): void {
     this.stop50HzLoop();
     this.txSeq = 0;
-    this.txInFlight = false;
+    this.txInFlight = null;
+    this.killBurstActive = false;
     this.txCountInWindow = 0;
     this.txWindowStartMs = performance.now();
 
@@ -400,7 +394,7 @@ export class UavBleController {
   private async tick50Hz(): Promise<void> {
     if (this.mode === 'disconnected' || this.mode === 'connecting') return;
     // 若上一帧蓝牙底层 Promise 尚未返回，直接跳过本拍，杜绝缓冲区排队积压
-    if (this.txInFlight) return;
+    if (this.txInFlight || this.killBurstActive) return;
 
     const input = this.getInputCallback();
     const frame = encodeControlFrame(input, this.txSeq);
@@ -423,10 +417,17 @@ export class UavBleController {
       return;
     }
 
-    const frameView = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-
     const epoch = this.connectionEpoch;
-    this.txInFlight = true;
+    this.txInFlight = this.writeControlFrame(frame);
+    try {
+      await this.txInFlight;
+    } finally {
+      if (epoch === this.connectionEpoch) this.txInFlight = null;
+    }
+  }
+
+  private async writeControlFrame(frame: Uint8Array): Promise<void> {
+    const frameView = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
     try {
       if (this.mode === 'ble-web' && this.webCtrlChar) {
         if (this.webCtrlChar.writeValueWithoutResponse) {
@@ -444,8 +445,6 @@ export class UavBleController {
       }
     } catch {
       // 单帧偶发繁忙忽略，等待下一拍最新数据
-    } finally {
-      if (epoch === this.connectionEpoch) this.txInFlight = false;
     }
   }
 
@@ -453,9 +452,12 @@ export class UavBleController {
    * 安全状态与混控交互仿真，复用协议编解码通道
    */
   private stepSimulator(input: ControlInputState): void {
-    const simRes = performance.now() < this.simControlLostUntil
-      ? this.sim.step({ ...input, armed: false, kill: false }, false, SAFETY_TIMEOUT_MS + 1)
-      : this.sim.step(input);
+    const now = performance.now();
+    if (now >= this.simControlLostUntil) {
+      this.simLastCommand = { ...input };
+      this.simLastRxMs = now;
+    }
+    const simRes = this.sim.step(this.simLastCommand, false, now - this.simLastRxMs);
 
     // 打包 19 字节模拟遥测帧并复用真实解码通道验证
     const telemBuf = new Uint8Array(PROTOCOL_TELEM_FRAME_SIZE);
@@ -473,7 +475,7 @@ export class UavBleController {
     telemBuf[13] = Math.round(simRes.motors[1] * 100);
     telemBuf[14] = Math.round(simRes.motors[2] * 100);
     telemBuf[15] = Math.round(simRes.motors[3] * 100);
-    view.setUint16(16, 980, true); // 模拟 Core1 控制环耗时 980us
+    view.setUint16(16, 0, true); // 离线仿真没有 ESP32 执行耗时
     telemBuf[18] = protocolCrc8(telemBuf, PROTOCOL_TELEM_FRAME_SIZE - 1);
 
     const decoded = decodeTelemetryFrame(telemBuf);

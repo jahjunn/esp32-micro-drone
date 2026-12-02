@@ -212,6 +212,7 @@ function getCurrentControlInput(forDisplay = false): ControlInputState {
 }
 
 function updateStickReadouts(): void {
+  if (leftStick.isDragging()) directThrEngaged = false;
   const input = getCurrentControlInput(true);
   valThr.textContent = `${Math.round(input.throttle * 100)}%`;
   throttleFill.style.height = `${input.throttle * 100}%`;
@@ -418,7 +419,7 @@ const bleController = new UavBleController(getCurrentControlInput, {
     }
 
     // 3. 更新控制环耗时
-    loopUsVal.textContent = `${telem.loopUs} us`;
+    loopUsVal.textContent = bleController.getMode() === 'simulator' ? '—' : `${telem.loopUs} us`;
 
     // 4. 更新人工地平仪与欧拉角（FRD：+Roll 右倾地平线逆时针旋，+Pitch 抬头天际线下移露蓝天）
     attRoll.textContent = `${telem.rollDeg.toFixed(1)}°`;
@@ -667,7 +668,7 @@ new GamepadPoller(
           leftStick.setThrottle(res.throttle);
         } else if (!directWaitWarned && isArmed) {
           directWaitWarned = true;
-          showAlert('直映模式防暴冲保护：请先把实体左摇杆拉回最低 (≤5%) 后再接管！');
+          showAlert('直映接管等待中。请将实体油门杆移至屏幕显示的当前油门位置。');
         }
       }
     }

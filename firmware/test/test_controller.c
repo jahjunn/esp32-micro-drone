@@ -312,6 +312,26 @@ int main(void) {
     CHECK(fc.cal_count == 0U && !fc.gyro_calibrated,
           "13b. Invalid accelerometer also interrupts stationary calibration");
 
+    controller_init(&fc);
+    Vector3_t spin = {0.0f, 0.0f, DEG2RAD(60.0f)};
+    for (unsigned i = 0; i < CTRL_GYRO_CAL_SAMPLES + 10U; ++i) {
+        st = controller_step(&fc, spin, flat_accel, cmd_arm, 3.9f, 0U, &motors);
+    }
+    CHECK(controller_is_calibrating(&fc) && st == FLIGHT_STATE_LOCKED &&
+          motors.m1 == 0.0f && motors.m2 == 0.0f && motors.m3 == 0.0f && motors.m4 == 0.0f,
+          "13c. Steady yaw rotation cannot be learned as startup gyro bias");
+    for (unsigned i = 0; i <= CTRL_GYRO_CAL_SAMPLES; ++i) {
+        controller_step(&fc, biased_gyro, flat_accel, cmd_locked_cal, 3.9f, 0U, &motors);
+    }
+    CHECK(fc.gyro_calibrated && fabsf(fc.gyro_bias.z - biased_gyro.z) < 1e-5f,
+          "13d. A new stationary window after rotation calibrates normally");
+
+    controller_init(&fc);
+    controller_step(&fc, zero_gyro, nan_vec, cmd_locked_cal, 3.9f, 0U, &motors);
+    controller_step(&fc, zero_gyro, table_tilt_accel, cmd_locked_cal, 3.9f, 0U, &motors);
+    CHECK(fabsf(fc.accel_lpf[1].y1 - table_tilt_accel.y) < 1e-6f,
+          "13e. First actual accelerometer sample primes LPF after a failed boot read");
+
     // 14. ADC 零读数不能让历史正常电压永久掩盖采样断线或真实电压异常。
     controller_init(&fc);
     controller_set_gyro_bias(&fc, zero_gyro);

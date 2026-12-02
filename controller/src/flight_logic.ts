@@ -194,7 +194,7 @@ export interface DirectThrottleResult {
 /**
  * 航模遥控器 USB HID 绝对油门直映（带防暴冲软接管 Soft-Takeover 保护）：
  *   - 若刚切入直映模式时手柄杆不在当前油门附近（例如误插弹簧回中在 50% 的 Xbox 手柄），
- *     锁止接管直至摇杆归零（<=5%）或穿过当前油门（±6%），彻底杜绝瞬间 0% -> 50% 暴冲。
+ *     怠速时在低位接管；飞行中须匹配当前油门（±6 个百分点），接管前保持原油门。
  */
 export function computeDirectThrottle(
   upPositiveAxis: number,
@@ -213,8 +213,9 @@ export function computeDirectThrottle(
   if (mapped > 1.0 - 1e-5) mapped = 1.0;
 
   if (!engaged) {
-    const canCapture =
-      mapped <= SAFETY_ARM_MAX_THROTTLE || Math.abs(mapped - thr) <= 0.06;
+    const canCapture = thr <= SAFETY_ARM_MAX_THROTTLE
+      ? mapped <= SAFETY_ARM_MAX_THROTTLE
+      : mapped > SAFETY_ARM_MAX_THROTTLE && Math.abs(mapped - thr) <= 0.06;
     if (!canCapture) {
       return { throttle: thr, engaged: false };
     }
@@ -344,9 +345,29 @@ export interface SimStepResult {
   highTiltTicks: number;
 }
 
+// 简化单轴模型沿用 test_flight_scenarios.c 的中间工况。rate 为 rad/s，
+// 加速度由四路电机的差动决定；参数尚未经该机架实测辨识。
+class SimRotationAxis {
+  rate = 0;
+  acceleration = 0;
+
+  advance(differential: number): number {
+    const dt = 1 / SIM_LOOP_HZ;
+    const response = dt / (0.020 + dt);
+    this.acceleration += response * (25 * differential - this.acceleration);
+    this.rate += (this.acceleration - 2 * this.rate) * dt;
+    return this.rate * dt * 180 / Math.PI;
+  }
+
+  stop(): void {
+    this.rate = 0;
+    this.acceleration = 0;
+  }
+}
+
 /**
  * 对齐安全状态与混控规则的 50Hz 交互仿真器。
- * 姿态响应为简化模型，未运行固件 AHRS、串级 PID、传感器故障和电池 LPF。
+ * 各轴使用简化的串级比例反馈与电机滞后模型，电压滤波折算至 50 Hz。
  */
 export class QuadSimulator {
   public state: FlightState = FlightState.LOCKED;
@@ -355,9 +376,18 @@ export class QuadSimulator {
   public pitchDeg = 0.0;
   public yawDeg = 0.0;
   public highTiltTicks = 0;
+  private filteredVbat = 0;
+  private rollAxis = new SimRotationAxis();
+  private pitchAxis = new SimRotationAxis();
+  private yawAxis = new SimRotationAxis();
 
   public reset(): void {
     this.state = FlightState.LOCKED;
+    this.vbatV = 3.95;
+    this.filteredVbat = 0;
+    this.rollAxis.stop();
+    this.pitchAxis.stop();
+    this.yawAxis.stop();
     this.rollDeg = 0.0;
     this.pitchDeg = 0.0;
     this.yawDeg = 0.0;
@@ -367,6 +397,11 @@ export class QuadSimulator {
   public step(input: ControlInputState, holdTiltForTest = false, commandAgeMs = 0): SimStepResult {
     const maxTiltDeg = input.halfRate ? CTRL_TILT_HALF_DEG : CTRL_TILT_STANDARD_DEG;
     const commLost = commandAgeMs > SAFETY_TIMEOUT_MS;
+    // 每个 50 Hz 仿真步覆盖固件 8 次 alpha=0.02 的 VBAT 更新。
+    if (Number.isFinite(this.vbatV) && this.vbatV >= 0) {
+      this.filteredVbat = this.filteredVbat <= 0.1 ? this.vbatV
+        : this.filteredVbat + (1 - 0.98 ** 8) * (this.vbatV - this.filteredVbat);
+    }
 
     const cmdValid =
       Number.isFinite(input.throttle) &&
@@ -406,8 +441,7 @@ export class QuadSimulator {
           cmdValid &&
           !commLost &&
           !tiltEnter &&
-          Number.isFinite(this.vbatV) &&
-          this.vbatV >= SAFETY_VBAT_WARN_V &&
+          this.filteredVbat >= SAFETY_VBAT_WARN_V &&
           effThrottle <= SAFETY_ARM_MAX_THROTTLE
         ) {
           this.state = FlightState.ARMED;
@@ -466,14 +500,14 @@ export class QuadSimulator {
             // 电池二级低压强制单向锁存（防电压回弹抽搐，对齐 AGENTS.md §6）
             if (
               this.state === FlightState.LOWBAT_LAND ||
-              (Number.isFinite(this.vbatV) && this.vbatV < SAFETY_VBAT_LAND_V)
+              this.filteredVbat < SAFETY_VBAT_LAND_V
             ) {
               this.state = FlightState.LOWBAT_LAND;
               effRoll = 0.0;
               effPitch = 0.0;
               effYaw = 0.0;
               effThrottle = Math.min(effThrottle, SAFETY_LAND_MAX_THROTTLE);
-            } else if (Number.isFinite(this.vbatV) && this.vbatV < SAFETY_VBAT_WARN_V) {
+            } else if (this.filteredVbat < SAFETY_VBAT_WARN_V) {
               this.state = FlightState.LOWBAT_WARN;
             } else {
               this.state = FlightState.ARMED;
@@ -488,17 +522,13 @@ export class QuadSimulator {
     const targetPitchDeg = effPitch * maxTiltDeg;
 
     let motors: [number, number, number, number] = [0.0, 0.0, 0.0, 0.0];
-    if (this.state === FlightState.LOCKED || this.state === FlightState.FAILSAFE) {
-      if (!holdTiltForTest && Number.isFinite(this.rollDeg) && Number.isFinite(this.pitchDeg)) {
-        this.rollDeg *= 0.85;
-        this.pitchDeg *= 0.85;
-      }
-    } else if (effThrottle <= SAFETY_ARM_MAX_THROTTLE) {
-      // 地面怠速静默态：四路均匀输出 12%
-      motors = [MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT];
-      if (!holdTiltForTest) {
-        this.rollDeg += (targetRollDeg - this.rollDeg) * 0.15;
-        this.pitchDeg += (targetPitchDeg - this.pitchDeg) * 0.15;
+    const stopped = this.state === FlightState.LOCKED || this.state === FlightState.FAILSAFE;
+    if (stopped || effThrottle <= SAFETY_ARM_MAX_THROTTLE) {
+      this.rollAxis.stop();
+      this.pitchAxis.stop();
+      this.yawAxis.stop();
+      if (!stopped) {
+        motors = [MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT, MOTOR_IDLE_DEFAULT];
       }
     } else {
       const normThr = clamp((effThrottle - SAFETY_ARM_MAX_THROTTLE) / (1.0 - SAFETY_ARM_MAX_THROTTLE), 0.0, 1.0);
@@ -509,23 +539,27 @@ export class QuadSimulator {
         1.0
       );
 
-      const rTorque = clamp(effRoll * 0.10 + ((targetRollDeg - this.rollDeg) / 25.0) * 0.22, -0.40, 0.40);
-      const pTorque = clamp(effPitch * 0.10 + ((targetPitchDeg - this.pitchDeg) / 25.0) * 0.22, -0.40, 0.40);
-      const yTorque = clamp(effYaw * 0.15, -0.30, 0.30);
+      // 固件串级 P 增益与限幅；桌面简化模型直接反馈角度、角速度。
+      const rTarget = clamp(4.5 * (targetRollDeg - this.rollDeg) * Math.PI / 180, -5, 5);
+      const pTarget = clamp(4.5 * (targetPitchDeg - this.pitchDeg) * Math.PI / 180, -5, 5);
+      const rTorque = clamp(0.25 * (rTarget - this.rollAxis.rate), -0.40, 0.40);
+      const pTorque = clamp(0.25 * (pTarget - this.pitchAxis.rate), -0.40, 0.40);
+      const yTorque = clamp(0.25 * (effYaw * Math.PI - this.yawAxis.rate), -0.30, 0.30);
 
       const rawMotors = mixerQuadX(mixThr, rTorque * auth, pTorque * auth, yTorque * auth);
       motors = mixerApplyIdle(rawMotors, MOTOR_IDLE_DEFAULT);
 
       if (!holdTiltForTest) {
-        this.rollDeg += (targetRollDeg - this.rollDeg) * 0.15;
-        this.pitchDeg += (targetPitchDeg - this.pitchDeg) * 0.15;
-        this.yawDeg = ((this.yawDeg + effYaw * 180.0 * 0.02 + 540.0) % 360.0) - 180.0;
+        const [m1, m2, m3, m4] = motors;
+        this.rollDeg += this.rollAxis.advance(m3 + m4 - m1 - m2);
+        this.pitchDeg += this.pitchAxis.advance(m1 + m4 - m2 - m3);
+        this.yawDeg = (this.yawDeg + this.yawAxis.advance(m1 + m3 - m2 - m4) + 540) % 360 - 180;
       }
     }
 
     return {
       state: this.state,
-      vbatV: this.vbatV,
+      vbatV: this.filteredVbat,
       rollDeg: this.rollDeg,
       pitchDeg: this.pitchDeg,
       yawDeg: this.yawDeg,
