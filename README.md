@@ -60,6 +60,7 @@
 │   ├── WORKPLAN.md        # 工作计划（工作项/验收/依赖）
 │   ├── BOM.md             # 物料清单
 │   ├── ERRATA.md          # 代码审查纠错与验收台账
+│   ├── WOKWI_SIMULATION.md # Wokwi 飞控仿真说明（在线工程 + 原理解析）
 │   └── reviews/           # 按日期归档的完整评审报告
 ├── hardware/              # 板框 DXF 与生成脚本（v1–v8）
 ├── firmware/              # 机载固件（ESP32-S3 双核飞控、外设驱动、BLE 通信与 C 桌面测试）
@@ -87,6 +88,15 @@
    D:\Nodejs\node.exe controller/test/verify_controller.mjs
    D:\Nodejs\node.exe controller/dev_server.mjs
    ```
+
+## 在线仿真（Wokwi）
+
+不想等硬件到货也能先验证飞控软件链路：用 Wokwi 在浏览器里跑 ESP32-S3 固件 + MPU6050，观察姿态解算与四路电机混控。
+
+- **在线工程（可直接打开运行）**：<https://wokwi.com/projects/483199611888096257>
+- **仿真原理与操作说明**：[docs/WOKWI_SIMULATION.md](docs/WOKWI_SIMULATION.md)
+
+> 该仿真验证的是固件逻辑（I²C 读传感器 → 互补滤波算姿态 → 混控输出 PWM），**不含**电源/MOS 开关等模拟电路；后者请用嘉立创 NGspice / LTspice 仿真。
 
 ## 安全红线
 
