@@ -78,7 +78,7 @@ npx cap open android
 
 ### 可选的浏览器回归
 
-在已安装 Chrome 和 Python Playwright 的电脑上，从仓库根目录执行以下命令。脚本使用临时本机端口和离线仿真，检查横竖屏布局、双指联动、偏航回中、舵量帧、长按、第三指急停、失焦与模拟手柄掉线，结束时自动退出。
+在已安装 Chrome 和 Python Playwright 的电脑上，从仓库根目录执行以下命令。脚本使用临时本机端口、模拟 Web Bluetooth 设备与离线仿真，检查连接与解锁回执、故障停机后断开、横竖屏布局、双指联动、偏航回中、舵量帧、长按、第三指急停、失焦与模拟手柄掉线，结束时自动退出。
 
 ```sh
 npm --prefix controller run build

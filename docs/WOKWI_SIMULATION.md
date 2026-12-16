@@ -36,7 +36,7 @@
 | 电阻 100Ω ×4 | `rg1`–`rg4` | LED 限流 | 对应栅极电阻 100Ω |
 | 串口监视器 | `$serialMonitor` | 显示遥测 | 调试串口 TX/RX |
 
-### 接线（严格对齐项目 `config.h`）
+### 2026-12-12 独立示例接线
 
 | 信号 | 连接 | 说明 |
 | --- | --- | --- |
@@ -49,8 +49,7 @@
 | 遥测 | `TX → Serial Monitor RX`，`RX → TX` | 115200 baud |
 
 > [!CAUTION]
-> **关于 M3 引脚，项目自身存在矛盾**：`docs/BOM.md` 和 `firmware/src/config.h` 把 M3 写成 **GPIO3**，但 `docs/EDA_SCHEMATIC_GUIDE.md` 明确要求 **GPIO6**（GPIO3 是 strapping 启动配置脚，上电时被拉高会进下载模式），`docs/ERRATA.md` 也把 GPIO3 列为风险项。
-> 本仿真按 `config.h` 用 GPIO3（因为仿的是固件行为）；**你自己的嘉立创原理图以实际连接为准**，若走 GPIO6 需同步改 `PIN_MOTOR_M3`。
+> 旧示例的 M3 LED 接 GPIO3。当前仓库固件和 12 月 13 日定稿 PCB 均使用 **GPIO6**。本页代码片段仅用于理解旧示例。实板引脚、安装方向和编译环境见[对接表](BENCH.md)。
 
 ---
 

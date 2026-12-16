@@ -11,7 +11,7 @@
 
 | 项目 | 选型 | 备注 |
 |------|------|------|
-| 主控 | **ESP32-S3-N16R8 开发板**（双核 240MHz，16MB Flash/8MB PSRAM，USB-C，向下焊） | 内置 WiFi/BLE；Core0 通信、Core1 控制；封装见[对接表](BENCH.md) |
+| 主控 | **ESP32-S3 DevKitC-1**（定稿 U32 选型 N8，保留 N16R8 环境） | 内置 WiFi/BLE；Core0 通信、Core1 控制；封装见[对接表](BENCH.md) |
 | 运行时 | **FreeRTOS 双核** | 通信与控制物理隔离，跨核 `portMUX` 零积压传递 |
 | 开发框架 | **Arduino / ESP-IDF（PlatformIO）** | Arduino 上手快，必要时可下沉到 ESP-IDF |
 | 主传感器 | **MPU6050**（I²C） | 3 轴加速度 + 3 轴陀螺仪 |
@@ -95,12 +95,12 @@ CF-Drone 对照基线：`83ebe613`（2026-11-23 读取）。当前只做实现�
 ```
 轻量无人机/
 ├── firmware/
-│   ├── platformio.ini              # ESP32-S3-N16R8 + Arduino + 16MB Flash / 8MB OPI PSRAM
+│   ├── platformio.ini              # ESP32-S3 Arduino，N16R8 与 N8 两种环境
 │   ├── src/
 │   │   ├── main.cpp                # 入口：初始化、400Hz 控制与 20Hz 通信任务（已实现，待设备验证）
 │   │   ├── config.h                # 硬件引脚、任务周期与心跳阈值（已实现）
 │   │   ├── drivers/                # 只负责"读数据/发信号"
-│   │   │   ├── mpu6050.*           # 原始 FLU 比力/角速度（已实现）
+│   │   │   ├── mpu6050.*           # 补偿贴装角后输出机体 FLU 比力/角速度
 │   │   │   ├── qmc5883p.h/.cpp     # QMC5883P 磁力计驱动（I²C 0x2C，已完成）
 │   │   │   ├── motor_out.*         # LEDC 4 路 20kHz（已实现）
 │   │   │   ├── vbat.*              # ADC 电池电压（已实现）
@@ -277,7 +277,7 @@ M4 = T + P + R - Y
 
 | 任务 | 核 | 频率 | 职责 |
 |------|----|------|------|
-| `vControlTask` | **Core1** | **400Hz** | ADC → IMU 读完取时 → FLU 转 FRD → 取最近 BLE 指令 → LPF → Mahony → `safety_update_tilt` → 串级 PID → Quad-X → 怠速映射和安全闸门 → 锁外换算占空比 → 锁内判心跳并提交 PWM |
+| `vControlTask` | **Core1** | **400Hz** | ADC → IMU 读取及贴装补偿 → 取时 → FLU 转 FRD → 取最近 BLE 指令 → LPF → Mahony → `safety_update_tilt` → 串级 PID → Quad-X → 怠速映射和安全闸门 → 锁外换算占空比 → 锁内判心跳并提交 PWM |
 | （外环，在控制任务内分频） | Core1 | **100Hz** | 每 4 拍执行一次。离开怠速、进入大倾角回平或低压迫降时立即重算 |
 | BLE GATT 回调 + `vCommTask` | **Core0** | **50Hz 下行 / 20Hz 上行** | BLE Write-No-Resp 接收 13B 控制帧写入 `portMUX`；20Hz Notify 推送 19B 遥测帧 |
 | 状态灯（在 `vCommTask` 内） | Core0 | 20Hz 刷新 | 根据状态输出不同闪烁频率 |

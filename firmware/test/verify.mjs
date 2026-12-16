@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { encodeControlFrame, decodeTelemetryFrame, FlightState } from '../../controller/src/protocol.ts';
+import { encodeControlFrame, readLocalControlFrame, decodeTelemetryFrame, FlightState,
+  UAV_BLE_DEVICE_NAME, UAV_BLE_SERVICE_UUID, UAV_BLE_CHAR_CTRL_UUID, UAV_BLE_CHAR_TELEM_UUID,
+} from '../../controller/src/protocol.ts';
 import { buildControlInput, QuadSimulator } from '../../controller/src/flight_logic.ts';
 import { checkTiming } from './check_timing.mjs';
 
@@ -23,9 +25,11 @@ assert.ok(tests.length);
 for (const source of tests) {
   execFileSync(compile(source.slice(0, -2), [source]), { stdio: 'inherit' });
 }
-execFileSync(compile('test_drivers', ['-Ihost', 'test_drivers.cpp',
-  '../src/drivers/mpu6050.cpp', '../src/drivers/motor_out.cpp', '../src/drivers/vbat.cpp',
-], true), { stdio: 'inherit' });
+for (const [name, flags] of [['default', []], ['forward', ['-DMPU6050_MOUNT_CW_DEG=0']]]) {
+  execFileSync(compile('test_drivers_' + name, ['-Ihost', ...flags, 'test_drivers.cpp',
+    '../src/drivers/mpu6050.cpp', '../src/drivers/motor_out.cpp', '../src/drivers/vbat.cpp',
+  ], true), { stdio: 'inherit' });
+}
 
 // One real 13-byte frame per 8 firmware ticks. Hold the synthetic IMU level.
 const cases = [];
@@ -36,7 +40,7 @@ function add(overrides = {}, mv = 3950, higher = [], lower = []) {
   }, { armed: true, kill: false, halfRate: false, rollTrimDeg: 0, pitchTrimDeg: 0, ...overrides });
   const frame = encodeControlFrame(input, cases.length & 255);
   sim.vbatV = mv / 1000;
-  const expected = sim.step(input, true);
+  const expected = sim.step(readLocalControlFrame(frame), true);
   cases.push({ line: mv + ' ' + Buffer.from(frame).toString('hex'), expected, higher, lower });
 }
 add({ armed: false });
@@ -60,7 +64,30 @@ add();
 for (const mv of [6000, 3950]) {
   for (let i = 0; i < 15; ++i) add({ throttle: 0.5 }, mv);
 }
-const lines = execFileSync(compile('replay', ['host/replay.c']), {
+// Filter crosses 3.50 V within the 8 ticks. Only the first tick may accept ARM.
+for (let i = 0; i < 40; ++i) add({ armed: false }, 3450);
+add();
+assert.equal(sim.state, FlightState.LOCKED, 'voltage recovery cannot revive denied ARM within a frame');
+add();
+assert.equal(sim.state, FlightState.LOCKED);
+add({ armed: false });
+add();
+assert.equal(sim.state, FlightState.ARMED);
+// Hold the last command through a gap. Compare at tick 7 (17.5 ms, truncated to ms).
+const held = { throttle: 0.5, roll: 0, pitch: 0, yaw: 0, armed: true, kill: false, halfRate: false };
+add({ throttle: held.throttle });
+for (let missed = 1; missed <= 26; ++missed) {
+  const expected = sim.step(held, true, 20 * missed + 17);
+  assert.equal(expected.state, missed < 25 ? FlightState.ARMED : FlightState.FAILSAFE);
+  cases.push({ line: '3950 -' + (cases.length & 255), expected, higher: [], lower: [] });
+}
+add({ armed: false });
+add();
+const replay = compile('replay', ['host/replay.c']);
+const ids = execFileSync(replay, ['--ble-ids'], { encoding: 'utf8' }).trim().split(' ');
+assert.deepEqual(ids, [UAV_BLE_DEVICE_NAME, UAV_BLE_SERVICE_UUID, UAV_BLE_CHAR_CTRL_UUID, UAV_BLE_CHAR_TELEM_UUID],
+  'BLE device name, service and characteristic UUIDs must match the firmware');
+const lines = execFileSync(replay, {
   input: cases.map(c => c.line).join('\n') + '\n', encoding: 'utf8',
 }).trim().split(/\r?\n/);
 assert.equal(lines.length, cases.length);
@@ -76,12 +103,15 @@ lines.forEach((hex, index) => {
   assert.ok(Math.abs(telemetry.vbatV - expected.vbatV) < 0.001, context);
   const motors = telemetry.motorPct;
   if (higher.length) {
-    for (const a of higher) for (const b of lower) assert.ok(motors[a] > motors[b], context);
+    for (const a of higher) for (const b of lower) {
+      assert.ok(motors[a] > motors[b], context);
+      assert.ok(expected.motors[a] > expected.motors[b], 'simulator ' + context);
+    }
   } else {
     assert.deepEqual(motors, expected.motors.map(m => Math.round(m * 100)), context);
   }
 });
-for (const state of [FlightState.LOCKED, FlightState.ARMED, FlightState.LOWBAT_WARN, FlightState.LOWBAT_LAND])
+for (const state of Object.values(FlightState))
   assert.ok(states.has(state), 'missing state ' + state);
 // Synthetic serial records exercise the parser only. They provide no board measurements.
 const records = Array.from({ length: 301 }, (_, i) =>
@@ -100,7 +130,7 @@ assert.throws(() => checkTiming(recording.replace('ble=1', 'ble=0')), /BLE/);
 assert.throws(() => checkTiming(recording + '\n[ERR] heartbeat timeout'), /heartbeat/);
 for (const key of ['imu_errors', 'backlog_ticks', 'overruns', 'wait_timeouts', 'dt_clamps'])
   assert.throws(() => checkTiming(recording.replace(key + '=0', key + '=1')), new RegExp(key));
-console.log(`[PASS] ${tests.length} C suites, host drivers, timing parser and ${lines.length} TS -> C -> TS frames`);
+console.log(`[PASS] ${tests.length} C suites, host drivers, timing parser and ${lines.length} replay intervals (${states.size} states)`);
 if (process.argv.includes('--bench')) {
   execFileSync(compile('benchmark', ['-I../src', 'host/benchmark.c']), { stdio: 'inherit' });
 }

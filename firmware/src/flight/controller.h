@@ -215,7 +215,7 @@ static inline bool controller_calibrate_gyro_sample(FlightController_t *fc, Vect
     return false;
 }
 
-// MPU6050 原始 FLU -> FRD：角速度按旋转映射；加计额外取反，输出供 Mahony 使用的重力观测 -f。
+// 机体 FLU -> FRD：驱动已补偿安装角。加计额外取反，输出供 Mahony 使用的重力观测 -f。
 // 因此 accel_frd 不是原始比力 f：静止平放为 {0,0,+1}，转换结果为 {-ax,+ay,+az}。
 //   - gyro_flu  / gyro_frd  : 角速度 [rad/s]
 //   - accel_flu : 原始比力 [g]；accel_frd : FRD 重力观测 -f [g]

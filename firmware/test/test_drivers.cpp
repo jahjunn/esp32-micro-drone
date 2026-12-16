@@ -77,10 +77,55 @@ int main() {
     Wire.missing_byte = false;
     CHECK(mpu6050_read(&g, &a), "valid burst");
     controller_map_flu_to_frd(g, a, &gyro, &gravity);
-    CHECK(gravity.x == -0.25f && gravity.y == -0.25f && gravity.z == 1, "FLU force to FRD gravity");
     const float rate = 100.0f * (float)M_PI / 180.0f;
+#if defined(MPU6050_MOUNT_CW_DEG) && MPU6050_MOUNT_CW_DEG == 0
+    CHECK(gravity.x == -0.25f && gravity.y == -0.25f && gravity.z == 1, "forward mount gravity");
     CHECK(fabsf(gyro.x - rate) < 1e-5f && fabsf(gyro.y - rate) < 1e-5f &&
-          fabsf(gyro.z + rate) < 1e-5f, "signed gyro bytes to FRD rad/s");
-    puts("[PASS] v9 driver pins, PWM, ADC, MPU readback, bus faults and FRD signs");
+          fabsf(gyro.z + rate) < 1e-5f, "forward mount angular rate");
+#else
+    CHECK(gravity.x == 0.25f && gravity.y == -0.25f && gravity.z == 1, "P1 right mount gravity");
+    CHECK(fabsf(gyro.x + rate) < 1e-5f && fabsf(gyro.y - rate) < 1e-5f &&
+          fabsf(gyro.z + rate) < 1e-5f, "P1 right mount angular rate");
+#endif
+    // Feed isolated physical tilts through the register bus, calibration, AHRS and PWM.
+    // Each row corresponds to right wing down, then nose up. No angular motion.
+#if MPU6050_MOUNT_CW_DEG == 90
+    const int16_t tilts[][2] = {{-1024, 0}, {0, 1024}};
+#else
+    const int16_t tilts[][2] = {{0, 1024}, {1024, 0}};
+#endif
+    for (int axis = 0; axis < 2; ++axis) {
+        memset(raw, 0, 14);
+        raw[0] = (uint8_t)(tilts[axis][0] / 256);
+        raw[2] = (uint8_t)(tilts[axis][1] / 256);
+        raw[4] = 0x0f;
+        raw[5] = 0x7e;
+        CHECK(mpu6050_read(&g, &a), "read static tilt");
+        controller_map_flu_to_frd(g, a, &gyro, &gravity);
+        FlightController_t fc;
+        controller_init(&fc);
+        MotorOutput_t motors;
+        ControlCommand_t cmd = {};
+        for (unsigned i = 0; i < CTRL_GYRO_CAL_SAMPLES; ++i) {
+            CHECK(controller_step(&fc, gyro, gravity, cmd, 3.9f, 0, &motors) == FLIGHT_STATE_LOCKED,
+                  "no arm during calibration");
+        }
+        cmd.armed = true;
+        CHECK(controller_step(&fc, gyro, gravity, cmd, 3.9f, 0, &motors) == FLIGHT_STATE_ARMED,
+              "idle arm after calibration");
+        cmd.throttle = 0.5f;
+        controller_step(&fc, gyro, gravity, cmd, 3.9f, 0, &motors);
+        motor_out_write(motors);
+        if (axis == 0) {
+            CHECK(fc.attitude.roll > 0 && fabsf(fc.attitude.pitch) < 1e-5f &&
+                  duty[0] == duty[1] && duty[2] == duty[3] && duty[0] > duty[2],
+                  "right wing down corrects only roll");
+        } else {
+            CHECK(fc.attitude.pitch > 0 && fabsf(fc.attitude.roll) < 1e-5f &&
+                  duty[1] == duty[2] && duty[0] == duty[3] && duty[1] > duty[0],
+                  "nose up corrects only pitch");
+        }
+    }
+    printf("[PASS] v9 PWM, ADC, MPU faults and tilt correction (mount %d deg)\n", MPU6050_MOUNT_CW_DEG);
     return 0;
 }

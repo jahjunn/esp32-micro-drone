@@ -40,8 +40,15 @@ int main(void) {
 
     // 2. 测试紧急急停位 (PROTOCOL_FLAG_KILL) 强制上锁且油门归零
     protocol_pack_control(&cmd_in, 43U, PROTOCOL_FLAG_KILL, &pkt);
+    CHECK(pkt.flags == PROTOCOL_FLAG_KILL && pkt.throttle == 0 && pkt.roll == 0 &&
+          pkt.pitch == 0 && pkt.yaw == 0, "KILL bytes clear ARM and all axes like the ground station");
+    // 兼容旧发送端同时设置 ARM 和 KILL 的帧。
+    pkt.flags |= PROTOCOL_FLAG_ARMED;
+    pkt.throttle = 450U;
+    pkt.roll = 200;
+    pkt.crc8 = protocol_crc8((const uint8_t *)&pkt, sizeof(pkt) - 1U);
     st = protocol_parse_control((const uint8_t *)&pkt, sizeof(pkt), &cmd_out, &seq_out);
-    CHECK(st == PROTOCOL_OK && cmd_out.armed == false && cmd_out.throttle == 0.0f,
+    CHECK(st == PROTOCOL_OK && !cmd_out.armed && cmd_out.throttle == 0.0f && cmd_out.roll_target == 0.0f,
                 "7. Kill switch flag overrides armed=false & throttle=0");
 
     // 3. 测试 CRC 校验拦截比特翻转
@@ -66,6 +73,10 @@ int main(void) {
     CHECK(telem.crc8 == telem_crc && telem.vbat_mv == 3850U && telem.roll_deg10 == 55 && telem.pitch_deg10 == -32,
                 "10. Telemetry 19-byte frame packing & CRC verified");
 
+    cmd_in.armed = false;
+    protocol_pack_control(&cmd_in, 45U, PROTOCOL_FLAG_HALF_RATE, &pkt);
+    CHECK(pkt.flags == PROTOCOL_FLAG_HALF_RATE && pkt.throttle == 0, "disarmed frame has zero throttle");
+    cmd_in.armed = true;
     cmd_in.throttle = NAN;
     protocol_pack_control(&cmd_in, 45U, 0U, &pkt);
     st = protocol_parse_control((const uint8_t *)&pkt, sizeof(pkt), &cmd_out, &seq_out);

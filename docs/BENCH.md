@@ -1,6 +1,15 @@
 # v9 软硬件对接与无桨验收
 
-**验收状态为待实测。** 本页按[固件配置](../firmware/src/config.h)、[原理图网络表](EDA_SCHEMATIC_GUIDE.md)和 [v9 DXF](../hardware/board_outline_v9.dxf)整理。尚无实板网表、台架日志或推力数据。请在装桨前完成核对，联调全程拆桨并固定机体，准备独立断电措施。
+**验收状态为待实测。** 本页按[固件配置](../firmware/src/config.h)、[12 月 13 日定稿工程与焊盘表](HARDWARE_PIN_AND_FIRMWARE_CHANGES.md)和 [v9 DXF](../hardware/board_outline_v9.dxf)整理。尚无台架日志或推力数据。联调全程拆桨并固定机体，准备独立断电措施。
+
+## 先按实物选择编译环境
+
+| 主控 | 从仓库根目录执行，仅构建 | RGB 默认 GPIO |
+|---|---|---|
+| N8，8 MB Flash，无 PSRAM，定稿 U32 选型 | `pio run -d firmware -e esp32-s3-devkitc-1-n8` | 38 |
+| N16R8，16 MB Flash，8 MB OPI PSRAM | `pio run -d firmware` 或 `pio run -d firmware -e esp32-s3-devkitc-1` | 48 |
+
+主控型号、RGB 引脚、传感器方向分别核对。若灯脚与表中不同，在[对应环境](../firmware/platformio.ini)的 `build_flags` 增加或替换 `-DPIN_STATUS_LED=38` 或 `-DPIN_STATUS_LED=48`，同一环境只保留一个值。上电后对照串口 `[BOARD]` 的 `RGB` 和 `IMU_CW`。
 
 ## 硬件同学先核对
 
@@ -12,11 +21,11 @@
 | M4_PWM | 4 | 左前，CW，CH3 | ☐ |
 | I2C_SDA / SCL | 8 / 9 | 400 kHz，MPU6050 地址 0x68。QMC5883P 预留 | ☐ |
 | VBAT_ADC | 5 | 100k / 100k，默认倍率 2.0，记录电池端与遥测电压 | ☐ |
-| 板载 RGB | 48 或 38 | 默认 48，DevKitC-1 v1.1 在 `platformio.ini` 的 `build_flags` 增加 `-DPIN_STATUS_LED=38` | ☐ |
+| 板载 RGB | 48 或 38 | 按开发板版本和上表核对 | ☐ |
 | ARM_SW / IMU_INT | 10 / 11 | 固件未使用。开关不能代替断电保护 | ☐ |
 
-- **封装存在两套假设。** [板框脚本](../hardware/gen_board_outline_v9.py)使用 25.5 × 52.5 mm、排距 22.86 mm，[EDA 指南](EDA_PCB_GUIDE.md)使用 28.0 × 63.6 mm、排距 25.4 mm。请回传开发板正反面照片、排针数量和实测排距。按实物复核天线、USB、桨盘及绑带净空。DXF 的孔心在各轴 ±42.0021 mm，孔径 8.7 mm，不能据此推断主控封装。
-- **坐标不要混用。** PCB 图面向右为 +X、向前为 +Y。飞控 FRD 则向前为 +X、向右为 +Y、向下为 +Z。当前固件假设 MPU 芯片 +X 朝前、+Y 朝左、+Z 朝上。贴装不同先记录轴向，不用交换电机或修改 PID 补偿。
+- **排距按定稿 PCB 核对。** U32 封装两排各 22 脚，排距 25.4 mm。[旧板框脚本](../hardware/gen_board_outline_v9.py)按 22.86 mm 估算。请回传开发板正反面照片和实测排距，复核天线、USB、桨盘及绑带净空。
+- **贴装方向独立于主控型号。** 两种环境默认 `IMU_CW=90`，按 P1 芯片 +X 朝右、+Y 朝前、+Z 朝上。若实物 +X 朝前、+Y 朝左、+Z 朝上，在所选环境的 `build_flags` 增加 `-DMPU6050_MOUNT_CW_DEG=0`。平放时两种安装的重力方向相同，必须分别核对右倾和抬头。其他方向先停下核对，不用交换电机或修改 PID 补偿。
 - 板载灯版本可查[乐鑫开发板说明](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html)。IMU 配置依据 [MPU-6050 寄存器表](https://invensense.tdk.com/wp-content/uploads/2015/02/MPU-6000-Register-Map.pdf)回读。
 
 ## 软件同学收集记录

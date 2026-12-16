@@ -342,9 +342,12 @@ function updateArmHint(): void {
   setText(armLabel, label);
   armHint.classList.toggle('warn', warning);
   btnArmToggle.classList.toggle('armed', confirmed);
-  // 等待解锁确认或撤防回执时，避免切换链路使正在发送的帧失效。
+  // IMU 启动失败时固件持续报告 FAILSAFE，永远不会发 LOCKED。
+  // 仅在本地已撤防且遥测确认四路停机时允许退出故障链路，解锁判断仍要求 LOCKED。
+  const stoppedFault = latestTelemetry?.state === FlightState.FAILSAFE &&
+    latestTelemetry.motorPct.every(value => value === 0);
   const switchingBlocked = isArmed || bleController.getMode() === 'connecting' ||
-    (fresh && latestTelemetry?.state !== FlightState.LOCKED);
+    (fresh && latestTelemetry?.state !== FlightState.LOCKED && !stoppedFault);
   btnBleConnect.toggleAttribute('disabled', switchingBlocked);
   btnSimToggle.toggleAttribute('disabled', switchingBlocked);
   const pressed = String(confirmed);

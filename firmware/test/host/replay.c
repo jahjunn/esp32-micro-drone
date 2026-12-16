@@ -1,10 +1,16 @@
 // Text hex transport keeps the exact BLE bytes intact on both Windows and Linux.
 #include <stdio.h>
+#include <string.h>
 #include "../../src/comm/command_rx.h"
 #include "../../src/comm/protocol.h"
 #include "../../src/flight/controller.h"
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--ble-ids") == 0) {
+        printf("%s %s %s %s\n", UAV_BLE_DEVICE_NAME, UAV_BLE_SERVICE_UUID,
+               UAV_BLE_CHAR_CTRL_UUID, UAV_BLE_CHAR_TELEM_UUID);
+        return 0;
+    }
     FlightController_t fc;
     CommandRx_t rx = {0};
     MotorOutput_t motors;
@@ -16,15 +22,26 @@ int main(void) {
     uint32_t now = 0;
     unsigned mv;
     while (scanf("%u", &mv) == 1) {
-        uint8_t bytes[PROTOCOL_CTRL_FRAME_SIZE], seq;
-        for (unsigned i = 0; i < sizeof(bytes); ++i) {
-            unsigned byte;
-            if (scanf("%2x", &byte) != 1) return 1;
-            bytes[i] = (uint8_t)byte;
-        }
         ControlCommand_t cmd;
-        if (protocol_parse_control(bytes, sizeof(bytes), &cmd, &seq) != PROTOCOL_OK ||
-            !command_rx_push(&rx, cmd, seq, now)) return 1;
+        uint8_t seq;
+        char first;
+        if (scanf(" %c", &first) != 1) return 1;
+        if (first == '-') {
+            // A missing control packet. Keep sampling, label the telemetry for this interval.
+            unsigned index;
+            if (scanf("%u", &index) != 1 || index > 255) return 1;
+            seq = (uint8_t)index;
+        } else {
+            if (ungetc(first, stdin) == EOF) return 1;
+            uint8_t bytes[PROTOCOL_CTRL_FRAME_SIZE];
+            for (unsigned i = 0; i < sizeof(bytes); ++i) {
+                unsigned byte;
+                if (scanf("%2x", &byte) != 1) return 1;
+                bytes[i] = (uint8_t)byte;
+            }
+            if (protocol_parse_control(bytes, sizeof(bytes), &cmd, &seq) != PROTOCOL_OK ||
+                !command_rx_push(&rx, cmd, seq, now)) return 1;
+        }
         for (unsigned tick = 0; tick < 8; ++tick) {
             uint32_t age = command_rx_read(&rx, &cmd, now + tick * 5 / 2);
             controller_step(&fc, zero, level, cmd, mv * 0.001f, age, &motors);

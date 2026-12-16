@@ -197,6 +197,7 @@ static inline ProtocolStatus_t protocol_parse_control(const uint8_t *raw_buf,
     out_cmd->roll_target     = ((float)pkt.roll  / (float)PROTOCOL_AXIS_MAX) * tilt_scale;
     out_cmd->pitch_target    = ((float)pkt.pitch / (float)PROTOCOL_AXIS_MAX) * tilt_scale;
     out_cmd->yaw_rate_target = ((float)pkt.yaw   / (float)PROTOCOL_AXIS_MAX) * PROTOCOL_MAX_YAW_RATE_RAD;
+    if (is_kill) safety_zero_attitude_targets(out_cmd);
 
     if (out_seq != NULL) {
         *out_seq = pkt.seq;
@@ -214,9 +215,9 @@ static inline void protocol_pack_control(const ControlCommand_t *cmd,
     out_pkt->header[1] = PROTOCOL_CTRL_HEADER_1;
     out_pkt->seq       = seq;
 
-    if (!isfinite(cmd->throttle) || !isfinite(cmd->roll_target) ||
+    if ((extra_flags & PROTOCOL_FLAG_KILL) || !isfinite(cmd->throttle) || !isfinite(cmd->roll_target) ||
         !isfinite(cmd->pitch_target) || !isfinite(cmd->yaw_rate_target)) {
-        out_pkt->flags = PROTOCOL_FLAG_KILL;
+        out_pkt->flags = PROTOCOL_FLAG_KILL | (extra_flags & PROTOCOL_FLAG_HALF_RATE);
         out_pkt->crc8 = protocol_crc8((const uint8_t *)out_pkt, PROTOCOL_CTRL_FRAME_SIZE - 1U);
         return;
     }
@@ -228,7 +229,7 @@ static inline void protocol_pack_control(const ControlCommand_t *cmd,
     out_pkt->flags = flags;
 
     // 限幅并量化油门 0.0~1.0 -> 0~1000
-    float thr = cmd->throttle;
+    float thr = cmd->armed ? cmd->throttle : 0.0f;
     if (thr < 0.0f) thr = 0.0f;
     if (thr > 1.0f) thr = 1.0f;
     out_pkt->throttle = (uint16_t)(thr * (float)PROTOCOL_THROTTLE_MAX + 0.5f);

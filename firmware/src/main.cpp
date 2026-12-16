@@ -108,7 +108,7 @@ static void vControlTask(void *pvParameters) {
             continue;
         }
 
-        // 4. 突发读取 MPU6050 原生 FLU 数据并映射为飞控标准 FRD 右手系
+        // 4. 驱动已按贴装方向输出机体 FLU，再映射为飞控标准 FRD 右手系
         Vector3_t gyro_flu  = { 0.0f, 0.0f, 0.0f };
         Vector3_t accel_flu = { 0.0f, 0.0f, 0.0f };
         Vector3_t gyro_frd  = { NAN,  NAN,  NAN  };
@@ -293,10 +293,10 @@ void setup() {
     Serial.begin(SERIAL_BAUD_RATE);
     delay(200);
     Serial.println("\n================ Lightweight UAV Boot (ESP32-S3-N16R8) ================");
-    Serial.printf("[BOARD] v9 M1..4=%d,%d,%d,%d SDA=%d SCL=%d IMU=0x%02X VBAT=%d ratio=%.3f RGB=%d\n",
+    Serial.printf("[BOARD] v9 M1..4=%d,%d,%d,%d SDA=%d SCL=%d IMU=0x%02X VBAT=%d ratio=%.3f RGB=%d IMU_CW=%d\n",
                   PIN_MOTOR_M1, PIN_MOTOR_M2, PIN_MOTOR_M3, PIN_MOTOR_M4,
                   PIN_I2C_SDA, PIN_I2C_SCL, MPU6050_I2C_ADDR, PIN_VBAT_ADC,
-                  VBAT_DIVIDER_RATIO, PIN_STATUS_LED);
+                  VBAT_DIVIDER_RATIO, PIN_STATUS_LED, MPU6050_MOUNT_CW_DEG);
     if (!pwm_ok) {
         Serial.println("[ERR] LEDC setup failed. Motor pins LOW, BLE and control tasks disabled.");
         return;

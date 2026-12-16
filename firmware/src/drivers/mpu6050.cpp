@@ -1,4 +1,5 @@
 #include "mpu6050.h"
+#include "../config.h"
 #include <math.h>
 
 #ifndef M_PI
@@ -9,6 +10,15 @@
 static constexpr float MPU_GYRO_SCALE_RADS  = ((float)M_PI / 180.0f) / 16.4f;
 // ±8g (AFS_SEL = 2): 4096 LSB / g（相比 ±2g/±4g 抗有刷高频振动削顶）
 static constexpr float MPU_ACCEL_SCALE_G    = 1.0f / 4096.0f;
+
+// 仅补偿贴装旋转。角速度与比力使用相同的旋转，重力取反留给 controller_map_flu_to_frd。
+static inline Vector3_t chip_to_body_flu(float x, float y, float z) {
+#if MPU6050_MOUNT_CW_DEG == 90
+    return {y, -x, z};
+#else
+    return {x, y, z};
+#endif
+}
 
 static bool write_reg(TwoWire &bus, uint8_t addr, uint8_t reg, uint8_t val) {
     bus.beginTransmission(addr);
@@ -129,13 +139,8 @@ bool mpu6050_read(Vector3_t *gyro_flu, Vector3_t *accel_flu, TwoWire &bus, uint8
     int16_t gy = (int16_t)((raw[10] << 8) | raw[11]);
     int16_t gz = (int16_t)((raw[12] << 8) | raw[13]);
 
-    accel_flu->x = (float)ax * MPU_ACCEL_SCALE_G;
-    accel_flu->y = (float)ay * MPU_ACCEL_SCALE_G;
-    accel_flu->z = (float)az * MPU_ACCEL_SCALE_G;
-
-    gyro_flu->x  = (float)gx * MPU_GYRO_SCALE_RADS;
-    gyro_flu->y  = (float)gy * MPU_GYRO_SCALE_RADS;
-    gyro_flu->z  = (float)gz * MPU_GYRO_SCALE_RADS;
+    *accel_flu = chip_to_body_flu(ax * MPU_ACCEL_SCALE_G, ay * MPU_ACCEL_SCALE_G, az * MPU_ACCEL_SCALE_G);
+    *gyro_flu = chip_to_body_flu(gx * MPU_GYRO_SCALE_RADS, gy * MPU_GYRO_SCALE_RADS, gz * MPU_GYRO_SCALE_RADS);
 
     return true;
 }

@@ -40,6 +40,14 @@ export const SAFETY_TIMEOUT_MS = 500;
 export const SIM_LOOP_HZ = 50;
 export const SIM_TILT_GRACE_TICKS = 40;
 
+// 与固件一阶滤波的 float 运算一致，避免阈值附近双精度舍入改变锁存结果。
+function filterBatteryTick(previous: number, sample: number): number {
+  if (previous <= Math.fround(0.1)) return sample;
+  const delta = Math.fround(sample - previous);
+  const change = Math.fround(Math.fround(0.02) * delta);
+  return Math.fround(previous + change);
+}
+
 function tiltCosine(rollDeg: number, pitchDeg: number): number {
   return Math.cos(rollDeg * Math.PI / 180) * Math.cos(pitchDeg * Math.PI / 180);
 }
@@ -404,10 +412,13 @@ export class QuadSimulator {
   public step(input: ControlInputState, holdTiltForTest = false, commandAgeMs = 0): SimStepResult {
     const maxTiltDeg = tiltLimitDeg(input.halfRate);
     const commLost = commandAgeMs > SAFETY_TIMEOUT_MS;
-    // 每个 50 Hz 仿真步覆盖固件 8 次 alpha=0.02 的 VBAT 更新。
-    const sample = this.vbatV > 0 && this.vbatV <= CTRL_VBAT_MAX_V ? this.vbatV : 0;
-    this.filteredVbat = this.filteredVbat <= 0.1 ? sample
-      : this.filteredVbat + (1 - 0.98 ** 8) * (sample - this.filteredVbat);
+    // 同一帧内，固件首拍拒绝解锁后即锁存。后续 7 拍的电压回升只能更新遥测。
+    const sample = this.vbatV > 0 && this.vbatV <= CTRL_VBAT_MAX_V ? Math.fround(this.vbatV) : 0;
+    const armVoltage = filterBatteryTick(this.filteredVbat, sample);
+    this.filteredVbat = armVoltage;
+    for (let tick = 1; tick < 8; tick++) {
+      this.filteredVbat = filterBatteryTick(this.filteredVbat, sample);
+    }
 
     const cmdValid =
       Number.isFinite(input.throttle) &&
@@ -450,7 +461,7 @@ export class QuadSimulator {
           sample >= SAFETY_VBAT_WARN_V &&
           !commLost &&
           !tiltEnter &&
-          this.filteredVbat >= SAFETY_VBAT_WARN_V &&
+          armVoltage >= SAFETY_VBAT_WARN_V &&
           effThrottle <= SAFETY_ARM_MAX_THROTTLE
         ) {
           this.state = FlightState.ARMED;
@@ -510,7 +521,7 @@ export class QuadSimulator {
             // 电池二级低压强制单向锁存（防电压回弹抽搐，对齐 AGENTS.md §6）
             if (
               this.state === FlightState.LOWBAT_LAND ||
-              this.filteredVbat < SAFETY_VBAT_LAND_V
+              this.filteredVbat < Math.fround(SAFETY_VBAT_LAND_V)
             ) {
               this.state = FlightState.LOWBAT_LAND;
               effRoll = 0.0;

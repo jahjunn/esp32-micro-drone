@@ -31,6 +31,14 @@
 
 #define MPU6050_I2C_ADDR      0x68    // AD0 接地默认地址
 
+// 俯视，芯片 +X 相对机头顺时针旋转的角度。12-13 定稿 P1 为 90°，旧安装为 0°。
+#ifndef MPU6050_MOUNT_CW_DEG
+#define MPU6050_MOUNT_CW_DEG  90
+#endif
+#if MPU6050_MOUNT_CW_DEG != 0 && MPU6050_MOUNT_CW_DEG != 90
+#error "Unsupported MPU6050 mount. Check the direction of the +X and +Y axes."
+#endif
+
 // ==================== 3. 电源电压采集 (1S LiPo 100k / 100k 分压) ====================
 #define PIN_VBAT_ADC          5       // GPIO5 = ADC1_CH4（分压 + 100nF 退耦电容）
 #define VBAT_DIVIDER_RATIO    2.0f    // 分压比 (Rtop + Rbot) / Rbot；可按实测万用表微调（如 2.02f）

@@ -5,49 +5,31 @@
 
 ---
 
-## 一、固件侧必须修改的 2 处 P0 变更（首飞前必改）
+## 一、定稿硬件与固件的对应关系
 
-### 1. M3 电机 PWM 引脚变更：`GPIO3` → `GPIO6`
-- **现状问题**：当前固件 [`firmware/src/config.h`](../firmware/src/config.h#L14) 定义为 `#define PIN_MOTOR_M3 3`，但最新原理图与 PCB 已将 `M3_PWM` 连接至 `U32.6`（**`GPIO6`**），`GPIO3` 为悬空状态（避开 Strapping 引脚）。
-- **修改位置**：`firmware/src/config.h` 第 14 行
-- **修改内容**：
-  ```c
-  // 修改前：
-  #define PIN_MOTOR_M3          3       // 左后 (CCW) — LEDC CH2
+[引脚配置](../firmware/src/config.h)已使用 GPIO6 驱动 M3。GPIO3 保持悬空。
 
-  // 修改后：
-  #define PIN_MOTOR_M3          6       // 左后 (CCW) — LEDC CH2 (硬件实连 U32.6 / GPIO6)
-  ```
+定稿工程中 P1 排针在机体后方，PCB 元件角度为 0°。按硬件组的装配说明，GY-521 芯片朝上，传感器 +X 朝右、+Y 朝前。固件的安装角从机头顺时针量到传感器 +X，因此为 90°。**实物丝印仍需核对**，排针角度无法单独证明芯片轴向。
 
-### 2. GY-521（MPU6050）安装朝向差 90° 顺时针偏转，需更新轴映射
-- **现状问题**：PCB 上 `P1`（GY-521）为避让电池座 `J1` 通孔针脚，已调整为 `rot = 0°`（芯片朝上、排针在 `-Y` 侧、本体向 `+Y` 延伸）。此时传感器丝印 **`+X` 朝向机身右侧（FRD `+Y`）、`+Y` 朝向机头前方（FRD `+X`）、`+Z` 朝上（FRD `-Z`）**，比 [`firmware/src/flight/controller.h`](../firmware/src/flight/controller.h#L211-L222) 原假设的 FLU 坐标系顺时针旋转了 90°。
-- **修改位置**：`firmware/src/flight/controller.h` `controller_map_flu_to_frd()`（第 211–222 行）
-- **修改内容**（已按右手 FRD 坐标系验算）：
-  ```c
-  gyro_frd->x  =  gyro_raw.y;
-  gyro_frd->y  =  gyro_raw.x;
-  gyro_frd->z  = -gyro_raw.z;
+1. [MPU6050 驱动](../firmware/src/drivers/mpu6050.cpp)按安装角将角速度和比力都转到机体 FLU。90° 时返回 `{y, -x, z}`。
+2. [控制入口](../firmware/src/main.cpp)调用 [controller_map_flu_to_frd](../firmware/src/flight/controller.h)，完成 FRD 转换。相对原始芯片读数，角速度结果为 `{gy, gx, -gz}`，Mahony 重力观测为 `{-ay, -ax, az}`。平放静止时重力观测为 `{0, 0, +1g}`。
+3. 两种安装均复用同一控制器。旧版 +X 朝前、+Y 朝左的安装需指定 `-DMPU6050_MOUNT_CW_DEG=0`。禁止在控制器内再次交换两轴。编译及无桨验证见[对接表](BENCH.md)。
 
-  accel_frd->x = -accel_raw.y;
-  accel_frd->y = -accel_raw.x;
-  accel_frd->z =  accel_raw.z;
-  ```
-  > 注：平放静止时 `accel_raw = {0, 0, +1g}`，转换后 `accel_frd = {0, 0, +1g}`，符合 Mahony 重力观测 `-f` 约定。
+## 二、定稿工程 U32 焊盘与 GPIO
 
----
-
-## 二、最新硬件全引脚映射表（已与 `.epro2` 100% 核对）
+依据 12 月 13 日工程的 PCB `PAD_NET` 和 U32 原理图符号核对。表中 U32 编号按封装焊盘编号，右排从机头向机尾依次为 44 至 23。左右两排中心距 1000 mil（25.4 mm）。
 
 | 功能 | 网络名 | DevKitC 物理脚 | ESP32-S3 GPIO | 备注 |
 |---|---|---|---|---|
-| 右前电机 M1 (CCW) | `M1_PWM` | `U32.39` | **`GPIO1`** | 经 `R_G1 (100Ω)` 驱动 `Q1` |
-| 右后电机 M2 (CW) | `M2_PWM` | `U32.38` | **`GPIO2`** | 经 `R_G2 (100Ω)` 驱动 `Q2` |
-| 左后电机 M3 (CCW) | `M3_PWM` | `U32.6` | **`GPIO6`** | **原代码为 GPIO3，务必改为 GPIO6** |
+| 右前电机 M1 (CCW) | `M1_PWM` | `U32.41` | **`GPIO1`** | 经 `R_G1 (100Ω)` 驱动 `Q1` |
+| 右后电机 M2 (CW) | `M2_PWM` | `U32.40` | **`GPIO2`** | 经 `R_G2 (100Ω)` 驱动 `Q2` |
+| 左后电机 M3 (CCW) | `M3_PWM` | `U32.6` | **`GPIO6`** | 固件已对齐 GPIO6 |
 | 左前电机 M4 (CW) | `M4_PWM` | `U32.4` | **`GPIO4`** | 经 `R_G4 (100Ω)` 驱动 `Q4` |
 | 电池电压采样 | `VBAT_ADC` | `U32.5` | **`GPIO5`** | `100k / 100k` 分压（`ADC1_CH4`） |
-| I2C 数据线 | `I2C_SDA` | `U32.14` | **`GPIO8`** | 连接 `P1`（MPU6050）与 `P2`（QMC5883P） |
+| I2C 数据线 | `I2C_SDA` | `U32.12` | **`GPIO8`** | 连接 `P1`（MPU6050）与 `P2`（QMC5883P） |
 | I2C 时钟线 | `I2C_SCL` | `U32.15` | **`GPIO9`** | 连接 `P1` 与 `P2` |
-| IMU 中断（预留） | `IMU_INT` | `U32.19` | **`GPIO11`** | 连接 `P1.8 (INT)`，当前软件轮询未启用 |
+| 开关（预留） | `ARM_SW` | `U32.16` | **`GPIO10`** | 固件未启用 |
+| IMU 中断（预留） | `IMU_INT` | `U32.17` | **`GPIO11`** | 连接 `P1.8 (INT)`，当前软件轮询未启用 |
 | 5V 供电输入 | `+5V` | `U32.21` | `5V` | 由板载 `U1 (MT3608)` 升压至 `5.10V` 供电 |
 | 3.3V 参考输出 | `3V3` | `U32.1 / U32.2` | `3V3` | 给 `P2`（GY-271）供电 |
 
@@ -56,7 +38,7 @@
 ## 三、烧录与装机调试注意事项
 
 1. **核对开发板 Flash/PSRAM 型号与 RGB 灯引脚**：
-   - BOM 中 `U32` 选型为 `ESP32-S3-DEVKITC-1-N8`（RGB 灯在 `GPIO38`），而当前 `firmware/platformio.ini` 配置为 `N16R8`（16MB + OPI PSRAM）、`config.h` 第 39 行 `PIN_STATUS_LED` 为 `48`。烧录前请以手头实物开发板型号为准同步 `platformio.ini` 与 `PIN_STATUS_LED`。
+   - 定稿工程 U32 选型为 N8，使用 `esp32-s3-devkitc-1-n8` 环境。原有 N16R8 继续使用默认环境 `esp32-s3-devkitc-1`。RGB 引脚依开发板版本核对，具体见[编译对照表](BENCH.md)。
 2. **`D7`（`SMF3.3A`）首版建议空贴（DNP）**：
    - `VBAT_ADC` 分压电阻为 `100k/100k`（等效内阻 `50kΩ`），`SMF3.3A` 反向漏电流可能拉低采样电压并误触发单向锁存低压迫降（`<3.30V`）。首版调试建议先不焊 `D7`。
 3. **电源安全**：

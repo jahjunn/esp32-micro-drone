@@ -56,6 +56,80 @@ def verify_controls(page):
     check(False)
 
 
+def verify_web_ble(page):
+    """Exercise the production Web Bluetooth adapter with an in-memory GATT peer."""
+    page.evaluate("""() => {
+      const device = new EventTarget();
+      const telemetry = new EventTarget();
+      const uuid = n => '6e40000' + n + '-b5a3-f393-e0a9-e50e24dcca9e';
+      const crc8 = bytes => {
+        let crc = 0;
+        for (const byte of bytes) {
+          crc ^= byte;
+          for (let i = 0; i < 8; i++) crc = ((crc << 1) ^ (crc & 128 ? 7 : 0)) & 255;
+        }
+        return crc;
+      };
+      window.framesSent = [];
+      window.bootFault = false;
+      telemetry.startNotifications = async () => telemetry;
+      const control = {writeValueWithoutResponse: async view => {
+        const frame = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+        if (frame.length !== 13 || frame[0] !== 170 || frame[1] !== 85 ||
+            crc8(frame.slice(0, 12)) !== frame[12]) return;
+        framesSent.push(Array.from(frame));
+        const state = bootFault ? 4 : frame[3] & 1;
+        const reply = new Uint8Array(19);
+        reply.set([85, 170, frame[2], state, 110, 15]); // 3950 mV
+        if (state === 1 || window.mockMotorActive) reply.fill(12, 12, 16);
+        reply[18] = crc8(reply.slice(0, 18));
+        telemetry.value = new DataView(reply.buffer);
+        telemetry.dispatchEvent(new Event('characteristicvaluechanged'));
+      }};
+      device.name = 'UAV-test';
+      device.gatt = {
+        connected: false,
+        async connect() { this.connected = true; return this; },
+        async getPrimaryService(id) { if (id === uuid(1)) return this; },
+        async getCharacteristic(id) {
+          if (id === uuid(2)) return control;
+          if (id === uuid(3)) return telemetry;
+        },
+        disconnect() {
+          this.connected = false;
+          device.dispatchEvent(new Event('gattserverdisconnected'));
+        },
+      };
+      Object.defineProperty(navigator, 'bluetooth', {
+        value: {requestDevice: async () => device}, configurable: true
+      });
+    }""")
+    connect = page.locator("#btn-ble-connect")
+    arm = page.locator("#btn-arm-toggle")
+    connect.click()
+    expect(page.locator("#conn-label")).to_have_text("UAV-test")
+    expect(page.locator("#flight-state-pill")).to_have_text("已上锁")
+    assert page.evaluate("framesSent[0][3] & 3") == 0
+    arm.click(delay=750)
+    expect(arm).to_have_attribute("aria-pressed", "true")
+    expect(connect).to_be_disabled()
+    page.locator("#btn-kill").click()
+    page.wait_for_function("framesSent.filter(f => (f[3] & 3) === 2).length >= 3", timeout=2000)
+    expect(page.locator("#flight-state-pill")).to_have_text("已上锁")
+    connect.click()
+    expect(page.locator("#conn-label")).to_have_text("未连接")
+    page.evaluate("window.bootFault = window.mockMotorActive = true")
+    connect.click()
+    expect(page.locator("#flight-state-pill")).to_have_text("故障急停")
+    expect(connect).to_be_disabled()
+    page.evaluate("window.mockMotorActive = false")
+    expect(connect).to_be_enabled(timeout=1500)
+    arm.click(delay=750)
+    expect(arm).to_have_attribute("aria-pressed", "false")
+    connect.click()
+    expect(page.locator("#conn-label")).to_have_text("未连接")
+
+
 def verify_mobile(page):
     """Check independent touch pointers, release, cancellation and rate selection."""
     cdp = page.context.new_cdp_session(page)
@@ -162,6 +236,9 @@ if __name__ == "__main__":
             errors = []
             page.on("pageerror", lambda err: errors.append(str(err)))
             page.goto(f"http://127.0.0.1:{server.server_port}", wait_until="networkidle")
+            verify_web_ble(page)
+            print("[PASS] Web BLE mock connection, arm acknowledgement, emergency stop and fault disconnect")
+            page.reload(wait_until="networkidle")
             verify_mobile(page)
             page.reload(wait_until="networkidle")
             verify_controls(page)
