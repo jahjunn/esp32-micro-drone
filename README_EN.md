@@ -5,6 +5,7 @@
 [简体中文](README.md) · **English**
 
 [![ESP32-S3 · PlatformIO · Bench tests pending](docs/images/project-status-en.svg)](#validation-status)
+[![Software tests and firmware builds on main](https://github.com/jahjunn/esp32-micro-drone/actions/workflows/software.yml/badge.svg?branch=main)](https://github.com/jahjunn/esp32-micro-drone/actions/workflows/software.yml?query=branch%3Amain)
 
 We're a student team building a micro quadcopter around a custom PCB that doubles as the airframe. A dual-core ESP32-S3 runs the flight controller and drives four 8520 brushed coreless motors. The ground station sends commands over Bluetooth Low Energy (BLE) from a phone touchscreen or a gamepad.
 

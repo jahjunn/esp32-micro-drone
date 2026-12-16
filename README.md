@@ -5,6 +5,7 @@
 **简体中文** · [English](README_EN.md)
 
 [![ESP32-S3 · PlatformIO · 待台架验证](docs/images/project-status.svg)](#验证进度)
+[![主分支软件测试与固件构建](https://github.com/jahjunn/esp32-micro-drone/actions/workflows/software.yml/badge.svg?branch=main)](https://github.com/jahjunn/esp32-micro-drone/actions/workflows/software.yml?query=branch%3Amain)
 
 一个学生团队自制的微型四轴飞控项目。用异形 PCB 兼作机架，以 ESP32-S3 运行双核飞控，驱动四颗 8520 空心杯电机。手机触屏和实体手柄通过地面站发送 BLE 控制指令。
 
