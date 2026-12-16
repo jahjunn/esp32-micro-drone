@@ -3,103 +3,159 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0f14" />
+  <meta name="theme-color" content="#14171b" />
   <title>UAV-ESP32S3 遥控器</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 32'%3E%3Cpath fill='%23ffb24b' d='M1 4h8l9 10L27 4h8L18 23ZM2 28l9-10 4 4-5 6zm32 0-9-10-4 4 5 6z'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body>
-  <div id="app" class="cockpit-shell">
-    <!-- ==================== 顶栏：连接 / 状态 / 电压 / 急停 ==================== -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <defs>
+      <symbol id="icon-lock" viewBox="0 0 24 24">
+        <rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/>
+      </symbol>
+      <symbol id="icon-stop" viewBox="0 0 24 24">
+        <path d="M8 2h8l6 6v8l-6 6H8l-6-6V8Z"/><rect x="8" y="8" width="8" height="8" fill="currentColor" stroke="none" rx="1"/>
+      </symbol>
+    </defs>
+  </svg>
+  <div id="app" class="cockpit-shell" data-layout="mode2">
     <header class="hud-topbar">
       <div class="brand-group">
-        <span class="brand-name">UAV <span>/ ESP32</span></span>
+        <svg class="logo" viewBox="0 0 36 32" fill="none" aria-hidden="true">
+          <path d="M1 4h8l9 10L27 4h8L18 23Z" fill="currentColor"/>
+          <path d="M2 28l9-10 4 4-5 6zm32 0-9-10-4 4 5 6zM14 4h8l-4 5z" fill="currentColor"/>
+        </svg>
+        <div class="brand-name">UAV<small>ESP32-S3</small></div>
         <span class="status-dot" id="conn-dot"></span>
         <div class="conn-sub" id="conn-label">未连接</div>
       </div>
 
-      <div class="state-pill state-locked" id="flight-state-pill" role="status">已上锁</div>
-
-      <div class="metric-box" id="vbat-box" title="1S 电池电压">
-        <span class="metric-val" id="vbat-val">--.- V</span>
+      <div class="instruments">
+        <div class="state-pill state-locked" id="flight-state-pill" role="status">未连接</div>
+        <div class="metric-box" id="vbat-box" title="1S 电池电压">
+          <svg class="icon battery" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="2" y="6" width="18" height="12" rx="2"/><path d="M23 10v4M8 12h6m-3-3v6"/>
+          </svg>
+          <span class="metric-val" id="vbat-val">— V</span>
+        </div>
+        <div class="tx-rate" title="实际发包频率">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 12h5l4-9 4 18 4-9h5"/></svg>
+          <span id="tx-hz-val">0 Hz</span>
+        </div>
       </div>
 
       <div class="top-actions">
-        <button id="btn-ble-connect" class="btn btn-primary" type="button">连接蓝牙</button>
-        <button id="btn-fullscreen" class="btn btn-secondary" type="button" title="全屏并锁定横屏">全屏</button>
-        <button id="btn-kill" class="btn btn-kill" type="button">急停</button>
+        <button id="btn-ble-connect" class="btn btn-primary" type="button">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6l13 12-6 4V2l6 4L5 18"/></svg>
+          <span id="ble-label">连接蓝牙</span>
+        </button>
+        <button id="btn-fullscreen" class="btn icon-btn" type="button" title="全屏并锁定横屏" aria-label="全屏">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5"/></svg>
+        </button>
+        <button id="btn-settings" class="btn icon-btn" type="button" title="状态与设置" aria-label="状态与设置" aria-haspopup="dialog">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3.5"/><path d="M9.5 4 10 2h4l.5 2 2.1 1.2 2.2-.4 2.1 3.5-1.5 1.8v3.8l1.5 1.8-2.1 3.5-2.2-.4-2.1 1.2-.5 2h-4l-.5-2-2.1-1.2-2.2.4-2.1-3.5 1.5-1.8v-3.8L3.1 8.3l2.1-3.5 2.2.4z"/>
+          </svg>
+        </button>
+        <button id="btn-kill" class="btn btn-kill" type="button">
+          <svg class="icon" aria-hidden="true"><use href="#icon-stop"/></svg>急停
+        </button>
       </div>
     </header>
 
-    <!-- ==================== 主区：左摇杆 | 地平仪 + 解锁 | 右摇杆 ==================== -->
     <main class="cockpit-main">
-      <section class="stick-panel" id="stick-left-panel" aria-label="油门">
-        <div class="stick-readout stick-heading">
-          <span>油门</span>
-          <strong id="val-thr">0%</strong>
-        </div>
-        <div class="stick-surface">
-          <div class="stick-zone stick-zone-throttle" id="stick-left-zone">
-            <div class="throttle-track"><div class="throttle-fill" id="throttle-fill"></div></div>
-            <div class="throttle-scale" aria-hidden="true"><span>100</span><span>75</span><span>50</span><span>25</span><span>0</span></div>
-            <div class="stick-knob throttle-knob" id="stick-left-knob"><span></span></div>
-          </div>
-        </div>
-        <p class="stick-hint">上推加油 · 下拉减油 · 松手保持</p>
-      </section>
-
-      <!-- 中央：地平仪 + 解锁 + 更多 -->
-      <section class="center-console">
-        <div class="horizon-wrap">
-          <div class="horizon-circle">
-            <div class="horizon-sky-ground" id="horizon-plate">
-              <div class="horizon-line"></div>
-              <div class="horizon-ladder" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <section class="stick-panel" id="stick-left-panel" aria-label="左杆，油门和偏航">
+        <div class="stick-surface" id="stick-left-touch" aria-hidden="true">
+          <div class="stick-zone" id="stick-left-zone">
+            <span class="edge up">加油</span><span class="edge down">减油</span>
+            <span class="edge left">左转</span><span class="edge right">右转</span>
+            <div class="mount">
+              <i class="screw"></i><i class="screw"></i><i class="screw"></i><i class="screw"></i>
+              <i class="ticks horizontal"></i><i class="ticks vertical"></i>
+              <div class="well"><div class="pivot"></div></div>
             </div>
-            <div class="horizon-cross"></div>
-          </div>
-          <div class="euler-grid">
-            <div><span class="lbl">横滚</span><strong id="att-roll">0.0°</strong></div>
-            <div><span class="lbl">俯仰</span><strong id="att-pitch">0.0°</strong></div>
-            <div><span class="lbl">航向</span><strong id="att-yaw">0.0°</strong></div>
+            <div class="shaft"></div>
+            <div class="stick-knob" id="stick-left-knob"><div class="grip"></div></div>
           </div>
         </div>
-
-        <p id="arm-hint" class="arm-hint" role="status">连接飞控后解锁</p>
-        <button id="btn-arm-toggle" class="btn-arm" type="button" aria-describedby="arm-hint">长按 解锁</button>
-
-        <button id="btn-settings" class="btn-more" type="button">状态 / 设置</button>
+        <div class="readouts">
+          <div class="channel" id="channel-thr">
+            <span>油门<small>THR</small></span><strong id="val-thr">0%</strong>
+            <div class="meter" aria-hidden="true"><i id="throttle-fill"></i></div>
+          </div>
+          <button id="yaw-left" class="btn-yaw" type="button" aria-label="按住向左转动机头">左转</button>
+          <div class="channel" id="channel-yaw">
+            <span>偏航<small>YAW</small></span><strong id="val-yaw">0°/s</strong>
+            <div class="meter" aria-hidden="true"><i id="yaw-fill"></i></div>
+          </div>
+          <button id="yaw-right" class="btn-yaw" type="button" aria-label="按住向右转动机头">右转</button>
+        </div>
       </section>
 
-      <section class="stick-panel" aria-label="方向">
-        <div class="stick-heading"><span>方向</span><span class="heading-note">松手回中</span></div>
-        <div class="stick-surface" id="stick-right-touch">
-          <div class="stick-zone" id="stick-right-zone">
-            <div class="crosshair-h"></div>
-            <div class="crosshair-v"></div>
-            <span class="stick-direction stick-forward">前</span>
-            <span class="stick-direction stick-back">后</span>
-            <span class="stick-direction stick-left">左移</span>
-            <span class="stick-direction stick-right">右移</span>
-            <div class="stick-knob" id="stick-right-knob"></div>
+      <section class="center-console" aria-label="飞控姿态与解锁">
+        <div class="control-profile"><b id="layout-label">MODE 2</b><span id="rate-label">标准 ±25°</span></div>
+        <div class="horizon-wrap">
+          <div class="horizon-bezel">
+            <div class="horizon-circle">
+              <div class="horizon-sky-ground" id="horizon-plate">
+                <svg class="pitch-ladder" viewBox="-50 -50 100 100" aria-hidden="true">
+                  <path d="M-13-28h26M-7-21H7M-13-14h26M-7-7H7M-7 7H7M-13 14h26M-7 21H7M-13 28h26"/>
+                  <g><text x="-24" y="-12">10</text><text x="16" y="-12">10</text>
+                    <text x="-24" y="16">10</text><text x="16" y="16">10</text></g>
+                </svg>
+              </div>
+              <svg class="horizon-reticle" viewBox="-50 -50 100 100" aria-hidden="true">
+                <path class="bank-scale" d="M-39-22.5l5.2 3M-32-32l3 3M-22.5-39l3 5.2M-15.4-42.3l1.3 3.8M-7.8-44.3l.7 4M7.8-44.3l-.7 4M15.4-42.3l-1.3 3.8M22.5-39l-3 5.2M32-32l-3 3M39-22.5l-5.2 3"/>
+                <path id="bank-index" d="M0-38l-3-7h6Z"/>
+                <path class="wings" d="M-35 0h19l4 4M35 0H16l-4 4M-5 2l5-4 5 4"/>
+              </svg>
+              <span class="no-attitude">无遥测</span>
+            </div>
           </div>
         </div>
-        <div class="stick-readout">
-          <span>俯仰 <strong id="val-pitch">0.0°</strong></span>
-          <span>横滚 <strong id="val-roll">0.0°</strong></span>
+        <div class="euler-grid">
+          <div><span>横滚</span><strong id="att-roll">—</strong></div>
+          <div><span>俯仰</span><strong id="att-pitch">—</strong></div>
+          <div><span>航向</span><strong id="att-yaw">—</strong></div>
         </div>
-        <div class="yaw-controls" role="group" aria-label="按住转动机头">
-          <button id="yaw-left" class="btn-yaw" type="button" aria-label="按住向左转动机头">左转</button>
-          <span>按住转向 <strong id="val-yaw">0°/s</strong></span>
-          <button id="yaw-right" class="btn-yaw" type="button" aria-label="按住向右转动机头">右转</button>
+        <p id="arm-hint" class="arm-hint" role="status">等待飞控遥测</p>
+        <button id="btn-arm-toggle" class="btn-arm" type="button" aria-describedby="arm-hint">
+          <svg class="icon" aria-hidden="true"><use href="#icon-lock"/></svg><span id="arm-label">长按 解锁</span>
+        </button>
+      </section>
+
+      <section class="stick-panel" aria-label="右杆，俯仰和横滚">
+        <div class="stick-surface" id="stick-right-touch" aria-hidden="true">
+          <div class="stick-zone" id="stick-right-zone">
+            <span class="edge up">前进</span><span class="edge down">后退</span>
+            <span class="edge left">左移</span><span class="edge right">右移</span>
+            <div class="mount">
+              <i class="screw"></i><i class="screw"></i><i class="screw"></i><i class="screw"></i>
+              <i class="ticks horizontal"></i><i class="ticks vertical"></i>
+              <div class="well"><div class="pivot"></div></div>
+            </div>
+            <div class="shaft"></div>
+            <div class="stick-knob" id="stick-right-knob"><div class="grip"></div></div>
+          </div>
+        </div>
+        <div class="readouts">
+          <div class="channel" id="channel-pitch">
+            <span>俯仰<small>PIT</small></span><strong id="val-pitch">0.0°</strong>
+            <div class="meter" aria-hidden="true"><i id="pitch-fill"></i></div>
+          </div>
+          <div class="channel" id="channel-roll">
+            <span>横滚<small>ROL</small></span><strong id="val-roll">0.0°</strong>
+            <div class="meter" aria-hidden="true"><i id="roll-fill"></i></div>
+          </div>
         </div>
       </section>
     </main>
 
-    <!-- 低频状态监测与仿真工具弹窗（Top-Layer 原生模态框，点关闭或背景遮罩即可退出） -->
     <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
       <div class="dialog-box">
         <header class="dialog-header">
-          <h2 id="settings-title" class="dialog-title">状态监测与工具</h2>
+          <h2 id="settings-title" class="dialog-title">操控设置与遥测</h2>
           <div class="dialog-actions">
             <button id="btn-dialog-kill" class="btn btn-kill" type="button">急停</button>
             <button id="btn-settings-close" class="btn-close" type="button" autofocus>关闭</button>
@@ -108,45 +164,55 @@
 
         <div class="dialog-body">
           <section class="settings-section">
-          <h3>连接与操控</h3>
-          <div class="connection-detail" id="connection-detail">未连接飞控</div>
-          <div class="more-row">
-            <button id="btn-sim-toggle" class="btn-mode" type="button">开启离线仿真</button>
-            <button id="btn-zero-thr" class="btn-mode" type="button">油门一键归零</button>
-          </div>
-
-          <!-- 仅在检测到实体 USB/蓝牙手柄接入时自动显现，手机纯触屏时不打扰 -->
-          <div class="gamepad-row" id="gamepad-row" hidden>
-            <span id="gamepad-status" class="gp-tag">已接入实体手柄</span>
-            <button id="btn-thr-mode" class="btn-mini" type="button" title="Xbox/PS 回中手柄用增量；非回中航模控用直映">油门模式: 增量</button>
-          </div>
-
+            <h3>触屏布局</h3>
+            <div class="segments" role="group" aria-label="触屏布局">
+              <button id="layout-mode2" aria-pressed="true" type="button">Mode 2 双杆</button>
+              <button id="layout-split" aria-pressed="false" type="button">独立油门</button>
+            </div>
+            <p id="layout-help">左杆上下调油门，左右转机头。松手保留油门，其余轴回中。右杆控制俯仰和横滚。</p>
+            <h3>俯仰与横滚舵量</h3>
+            <div class="segments" role="group" aria-label="俯仰与横滚舵量">
+              <button id="rate-standard" aria-pressed="true" type="button">标准 ±25°</button>
+              <button id="rate-half" aria-pressed="false" type="button">小舵量 ±12.5°</button>
+            </div>
+            <p id="profile-help">上锁后可切换布局、舵量和连接</p>
+            <!-- 仅在检测到实体 USB/蓝牙手柄接入时自动显现，手机纯触屏时不打扰 -->
+            <div class="gamepad-row" id="gamepad-row" hidden>
+              <span id="gamepad-status" class="gp-tag">已接入实体手柄</span>
+              <button id="btn-thr-mode" class="btn-mini" type="button" title="Xbox/PS 回中手柄使用增量油门，非回中航模控使用直映">增量油门</button>
+            </div>
           </section>
           <section class="settings-section">
-          <h3>实时遥测</h3>
-          <div class="diag-row">
-            <span>发包频率 <strong id="tx-hz-val">0 Hz</strong></span>
-            <span>控制环耗时 <strong id="loop-us-val">--- us</strong></span>
-          </div>
+            <h3>实时遥测</h3>
+            <div class="connection-detail" id="connection-detail">未连接飞控</div>
+            <div class="diag-row">
+              <span>发包频率 <strong id="diag-hz">0 Hz</strong></span>
+              <span>控制环耗时 <strong id="loop-us-val">--- us</strong></span>
+            </div>
 
-          <div class="motors-grid" title="四路电机实时输出">
-            <div class="motor-col"><div class="motor-bar-wrap"><div class="motor-bar" id="m4-bar"></div></div><strong id="m4-value">—</strong><span>M4 左前</span></div>
-            <div class="motor-col"><div class="motor-bar-wrap"><div class="motor-bar" id="m1-bar"></div></div><strong id="m1-value">—</strong><span>M1 右前</span></div>
-            <div class="motor-col"><div class="motor-bar-wrap"><div class="motor-bar" id="m3-bar"></div></div><strong id="m3-value">—</strong><span>M3 左后</span></div>
-            <div class="motor-col"><div class="motor-bar-wrap"><div class="motor-bar" id="m2-bar"></div></div><strong id="m2-value">—</strong><span>M2 右后</span></div>
-          </div>
+            <div class="motors-grid" title="四路电机实时输出">
+              <div class="motor-col"><div class="motor-bar-wrap"><div class="motor-bar" id="m4-bar"></div></div><strong id="m4-value">—</strong><span>M4 左前</span></div>
+              <div class="motor-col"><div class="motor-bar-wrap"><div class="motor-bar" id="m1-bar"></div></div><strong id="m1-value">—</strong><span>M1 右前</span></div>
+              <div class="motor-col"><div class="motor-bar-wrap"><div class="motor-bar" id="m3-bar"></div></div><strong id="m3-value">—</strong><span>M3 左后</span></div>
+              <div class="motor-col"><div class="motor-bar-wrap"><div class="motor-bar" id="m2-bar"></div></div><strong id="m2-value">—</strong><span>M2 右后</span></div>
+            </div>
 
-          <details class="frame-details"><summary>控制帧诊断</summary>
-          <code id="hex-frame-view">AA 55 00 00 00 00 00 00 00 00 00 00 00</code>
-          </details>
+            <div class="more-row">
+              <button id="btn-sim-toggle" class="btn-mode" type="button">开启离线仿真</button>
+              <button id="btn-zero-thr" class="btn-mode" type="button">油门一键归零</button>
+            </div>
+            <details class="frame-details">
+              <summary>控制帧诊断</summary>
+              <code id="hex-frame-view">AA 55 00 00 00 00 00 00 00 00 00 00 00</code>
+            </details>
           </section>
 
           <!-- 仿真故障注入（仅仿真模式显示） -->
           <div class="sim-toolbar" id="sim-toolbar" style="display: none;">
             <h3>仿真故障测试</h3>
-            <button id="sim-vbat-39" class="btn-mini" type="button">满电</button>
+            <button id="sim-vbat-39" class="btn-mini" type="button">3.95 V</button>
             <button id="sim-vbat-34" class="btn-mini" type="button">低压 3.4V</button>
-            <button id="sim-vbat-32" class="btn-mini" type="button">缓降 3.2V</button>
+            <button id="sim-vbat-32" class="btn-mini" type="button">限油 3.2V</button>
             <button id="sim-gust-tilt" class="btn-mini" type="button">75° 阵风</button>
             <button id="sim-crash-tilt" class="btn-mini" type="button">&gt;110° 倒扣</button>
             <button id="sim-control-loss" class="btn-mini" type="button">中断控制帧</button>
@@ -156,9 +222,6 @@
     </dialog>
 
     <div id="alert-banner" role="alert" class="alert-banner" style="display: none;"></div>
-
-    <!-- 竖屏提示：遥控必须横屏双拇指操作 -->
-    <div class="rotate-hint">请将手机横屏使用<br /><small>左手控制油门，右手控制方向</small></div>
   </div>
 
   <script type="module" src="/src/main.ts"></script>

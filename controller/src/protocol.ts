@@ -54,10 +54,10 @@ export type FlightState = (typeof FlightState)[keyof typeof FlightState];
 
 export const FLIGHT_STATE_LABELS: Record<FlightState, string> = {
   [FlightState.LOCKED]:      'LOCKED (已上锁)',
-  [FlightState.ARMED]:       'ARMED (正常飞行)',
+  [FlightState.ARMED]:       'ARMED (已解锁)',
   [FlightState.LOWBAT_WARN]: 'LOWBAT <3.5V (低压请返航)',
-  [FlightState.LOWBAT_LAND]: 'LANDING <3.3V (强制缓降)',
-  [FlightState.FAILSAFE]:    'FAILSAFE (故障急停锁死)',
+  [FlightState.LOWBAT_LAND]: 'LANDING <3.3V (低压限油)',
+  [FlightState.FAILSAFE]:    'FAILSAFE (故障急停)',
 };
 
 export interface ControlInputState {
@@ -157,9 +157,21 @@ export function encodeControlFrame(input: ControlInputState, seq: number): Uint8
   return buf;
 }
 
-/**
- * 解码并校验飞控发回的 19 字节二进制遥测帧
- */
+/** 仿真只取本机刚编码的控制帧，使千分位量化、上锁归零和标志位与蓝牙通路相同。 */
+export function readLocalControlFrame(frame: Uint8Array): ControlInputState {
+  const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  return {
+    armed: Boolean(frame[3] & PROTOCOL_FLAG_ARMED),
+    kill: Boolean(frame[3] & PROTOCOL_FLAG_KILL),
+    halfRate: Boolean(frame[3] & PROTOCOL_FLAG_HALF_RATE),
+    throttle: view.getUint16(4, true) / 1000,
+    roll: view.getInt16(6, true) / 1000,
+    pitch: view.getInt16(8, true) / 1000,
+    yaw: view.getInt16(10, true) / 1000,
+  };
+}
+
+/** 解码并校验飞控发回的 19 字节二进制遥测帧。 */
 export function decodeTelemetryFrame(raw: Uint8Array | DataView): TelemetryState | null {
   const bytes =
     raw instanceof Uint8Array

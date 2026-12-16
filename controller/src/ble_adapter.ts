@@ -22,6 +22,7 @@ import {
   PROTOCOL_TELEM_FRAME_SIZE,
   protocolCrc8,
   encodeControlFrame,
+  readLocalControlFrame,
   decodeTelemetryFrame,
 } from './protocol.ts';
 import { QuadSimulator } from './flight_logic.ts';
@@ -237,7 +238,7 @@ export class UavBleController {
         this.txSeq = (this.txSeq + 1) & 0xff;
         this.callbacks.onTxFrame(frame, this.measuredTxHz);
         if (this.mode === 'simulator') {
-          if (i === 0) this.stepSimulator(killInput);
+          if (i === 0) this.stepSimulator(frame);
         } else {
           await this.writeControlFrame(frame);
         }
@@ -413,7 +414,7 @@ export class UavBleController {
     this.callbacks.onTxFrame(frame, this.measuredTxHz);
 
     if (this.mode === 'simulator') {
-      this.stepSimulator(input);
+      this.stepSimulator(frame);
       return;
     }
 
@@ -451,10 +452,10 @@ export class UavBleController {
   /**
    * 安全状态与混控交互仿真，复用协议编解码通道
    */
-  private stepSimulator(input: ControlInputState): void {
+  private stepSimulator(frame: Uint8Array): void {
     const now = performance.now();
     if (now >= this.simControlLostUntil) {
-      this.simLastCommand = { ...input };
+      this.simLastCommand = readLocalControlFrame(frame);
       this.simLastRxMs = now;
     }
     const simRes = this.sim.step(this.simLastCommand, false, now - this.simLastRxMs);

@@ -18,11 +18,16 @@ import {
 
 // ==================== 全仓对齐的控制与安全常量 ====================
 export const CTRL_TILT_STANDARD_DEG = 25.0;
-export const CTRL_TILT_HALF_DEG = 12.5;
+export const CTRL_TILT_HALF_DEG = CTRL_TILT_STANDARD_DEG / 2;
+export const CTRL_YAW_RATE_DPS = 180;
+export function tiltLimitDeg(halfRate: boolean): number {
+  return halfRate ? CTRL_TILT_HALF_DEG : CTRL_TILT_STANDARD_DEG;
+}
 export const CTRL_TRIM_MAX_DEG = 5.0;
 export const CTRL_TRIM_STEP_DEG = 0.2;
 export const MOTOR_IDLE_DEFAULT = 0.12;
 export const CTRL_AUTH_FULL_THROTTLE = 0.15;
+export const CTRL_VBAT_MAX_V = 4.50;
 
 export const SAFETY_MAX_TILT_RAD = (60.0 * Math.PI) / 180.0;
 export const SAFETY_TILT_RECOVER_OK_RAD = (45.0 * Math.PI) / 180.0;
@@ -75,7 +80,7 @@ export function buildControlInput(
   sticks: RawStickState,
   cfg: PilotFlightConfig
 ): ControlInputState {
-  const maxTiltDeg = cfg.halfRate ? CTRL_TILT_HALF_DEG : CTRL_TILT_STANDARD_DEG;
+  const maxTiltDeg = tiltLimitDeg(cfg.halfRate);
   const thr = clamp(sticks.throttle, 0.0, 1.0);
   const shapedYaw = applyDeadzoneAndExpo(sticks.yawRight, 0.05, 0.3);
   const shapedRoll = applyDeadzoneAndExpo(sticks.rollRight, 0.04, 0.35);
@@ -118,7 +123,7 @@ export function formatPitchTrimLabel(deg: number): string {
  * 手机触屏“相对位移式”摇杆数学（落指处即原点，杜绝手指一落下摇杆/油门就跳变）：
  *   - 起点归一化值 (startNorm) + 手指相对落点的位移 / 满行程像素 = 当前归一化值；
  *   - 回中轴 startNorm = 0；油门轴 startNorm = 落指时的当前油门位置，因此触摸不会改变油门，只有拖动才会；
- *   - circular = true 时做圆形矢量限幅（右摇杆俯仰+横滚），否则逐轴限幅（触屏油门只输入 Y）。
+ *   - circular = true 时做圆形矢量限幅（右杆俯仰+横滚），否则逐轴限幅（左杆偏航与油门互不影响）。
  * 坐标沿用屏幕系：Y 向下为正。
  */
 export function applyStickDelta(
@@ -377,6 +382,7 @@ export class QuadSimulator {
   public yawDeg = 0.0;
   public highTiltTicks = 0;
   private filteredVbat = 0;
+  private armRejected = false;
   private rollAxis = new SimRotationAxis();
   private pitchAxis = new SimRotationAxis();
   private yawAxis = new SimRotationAxis();
@@ -385,6 +391,7 @@ export class QuadSimulator {
     this.state = FlightState.LOCKED;
     this.vbatV = 3.95;
     this.filteredVbat = 0;
+    this.armRejected = false;
     this.rollAxis.stop();
     this.pitchAxis.stop();
     this.yawAxis.stop();
@@ -395,13 +402,12 @@ export class QuadSimulator {
   }
 
   public step(input: ControlInputState, holdTiltForTest = false, commandAgeMs = 0): SimStepResult {
-    const maxTiltDeg = input.halfRate ? CTRL_TILT_HALF_DEG : CTRL_TILT_STANDARD_DEG;
+    const maxTiltDeg = tiltLimitDeg(input.halfRate);
     const commLost = commandAgeMs > SAFETY_TIMEOUT_MS;
     // 每个 50 Hz 仿真步覆盖固件 8 次 alpha=0.02 的 VBAT 更新。
-    if (Number.isFinite(this.vbatV) && this.vbatV >= 0) {
-      this.filteredVbat = this.filteredVbat <= 0.1 ? this.vbatV
-        : this.filteredVbat + (1 - 0.98 ** 8) * (this.vbatV - this.filteredVbat);
-    }
+    const sample = this.vbatV > 0 && this.vbatV <= CTRL_VBAT_MAX_V ? this.vbatV : 0;
+    this.filteredVbat = this.filteredVbat <= 0.1 ? sample
+      : this.filteredVbat + (1 - 0.98 ** 8) * (sample - this.filteredVbat);
 
     const cmdValid =
       Number.isFinite(input.throttle) &&
@@ -416,6 +422,7 @@ export class QuadSimulator {
 
     // 1. 复刻 safety_update() 分级安全状态机
     if ((!input.armed || input.kill) && (!commLost || this.state === FlightState.LOCKED)) {
+      if (!commLost) this.armRejected = false;
       this.state = FlightState.LOCKED;
       this.highTiltTicks = 0;
       effThrottle = 0.0;
@@ -438,7 +445,9 @@ export class QuadSimulator {
 
       if (this.state === FlightState.LOCKED) {
         if (
+          !this.armRejected &&
           cmdValid &&
+          sample >= SAFETY_VBAT_WARN_V &&
           !commLost &&
           !tiltEnter &&
           this.filteredVbat >= SAFETY_VBAT_WARN_V &&
@@ -447,6 +456,7 @@ export class QuadSimulator {
           this.state = FlightState.ARMED;
           this.highTiltTicks = 0;
         } else {
+          this.armRejected = true;
           this.highTiltTicks = 0;
           effThrottle = 0.0;
           effRoll = 0.0;
@@ -544,7 +554,7 @@ export class QuadSimulator {
       const pTarget = clamp(4.5 * (targetPitchDeg - this.pitchDeg) * Math.PI / 180, -5, 5);
       const rTorque = clamp(0.25 * (rTarget - this.rollAxis.rate), -0.40, 0.40);
       const pTorque = clamp(0.25 * (pTarget - this.pitchAxis.rate), -0.40, 0.40);
-      const yTorque = clamp(0.25 * (effYaw * Math.PI - this.yawAxis.rate), -0.30, 0.30);
+      const yTorque = clamp(0.25 * (effYaw * CTRL_YAW_RATE_DPS * Math.PI / 180 - this.yawAxis.rate), -0.30, 0.30);
 
       const rawMotors = mixerQuadX(mixThr, rTorque * auth, pTorque * auth, yTorque * auth);
       motors = mixerApplyIdle(rawMotors, MOTOR_IDLE_DEFAULT);

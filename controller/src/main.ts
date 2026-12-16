@@ -13,7 +13,9 @@ import {
   formatHexFrame,
 } from './protocol.ts';
 import {
-  CTRL_TILT_STANDARD_DEG,
+  CTRL_YAW_RATE_DPS,
+  tiltLimitDeg,
+  CTRL_VBAT_MAX_V,
   type GamepadThrottleMode,
   type SafetyEventReason,
   applyAxisDeadzone,
@@ -34,7 +36,10 @@ let latestTelemetry: TelemetryState | null = null;
 let lastTelemetryMs = 0;
 const ARM_CONFIRM_TIMEOUT_MS = 1500;
 const TELEMETRY_FRESH_MS = 500;
-let gamepadYaw = 0;
+let splitThrottle = false;
+let halfRate = false;
+let prevKillBtnPressed = false;
+let gamepadThrottleReady = true;
 let heldYaw: { pointerId: number; button: HTMLButtonElement; direction: number } | null = null;
 const TOUCH_YAW_INPUT = 0.5;
 
@@ -45,10 +50,23 @@ let directWaitWarned = false;
 let prevTelemState: FlightState = FlightState.LOCKED;
 
 // DOM 引用
+const app = document.getElementById('app')!;
+const armLabel = document.getElementById('arm-label')!;
+const bleLabel = document.getElementById('ble-label')!;
+const layoutLabel = document.getElementById('layout-label')!;
+const rateLabel = document.getElementById('rate-label')!;
+const layoutHelp = document.getElementById('layout-help')!;
+const mode2Help = layoutHelp.textContent!;
+const layoutButtons = ['layout-mode2', 'layout-split'].map(id => document.getElementById(id) as HTMLButtonElement);
+const rateButtons = ['rate-standard', 'rate-half'].map(id => document.getElementById(id) as HTMLButtonElement);
 const connDot = document.getElementById('conn-dot')!;
 const connLabel = document.getElementById('conn-label')!;
 const connectionDetail = document.getElementById('connection-detail')!;
 const throttleFill = document.getElementById('throttle-fill')!;
+const pitchFill = document.getElementById('pitch-fill')!;
+const rollFill = document.getElementById('roll-fill')!;
+const yawFill = document.getElementById('yaw-fill')!;
+const diagHz = document.getElementById('diag-hz')!;
 const flightStatePill = document.getElementById('flight-state-pill')!;
 const vbatBox = document.getElementById('vbat-box')!;
 const vbatVal = document.getElementById('vbat-val')!;
@@ -72,6 +90,7 @@ const valPitch = document.getElementById('val-pitch')!;
 const valRoll = document.getElementById('val-roll')!;
 
 const horizonPlate = document.getElementById('horizon-plate')!;
+const bankIndex = document.getElementById('bank-index')!;
 const attRoll = document.getElementById('att-roll')!;
 const attPitch = document.getElementById('att-pitch')!;
 const attYaw = document.getElementById('att-yaw')!;
@@ -154,7 +173,7 @@ async function toggleImmersive(): Promise<void> {
 const leftStick = new VirtualStick(
   document.getElementById('stick-left-zone')!,
   document.getElementById('stick-left-knob')!,
-  { springY: false, touchEl: document.getElementById('stick-left-panel')! },
+  { springY: false, touchEl: document.getElementById('stick-left-touch')! },
   updateStickReadouts
 );
 
@@ -173,10 +192,10 @@ function releaseTouchYaw(): void {
 for (const [id, direction] of [['yaw-left', -1], ['yaw-right', 1]] as const) {
   const button = document.getElementById(id) as HTMLButtonElement;
   button.addEventListener('pointerdown', (event) => {
-    if (heldYaw || event.button !== 0 || isKillLatch) return;
+    if (!splitThrottle || heldYaw || event.button !== 0 || isKillLatch) return;
     event.preventDefault();
     button.setPointerCapture(event.pointerId);
-    gamepadYaw = 0;
+    leftStick.setYaw(0);
     heldYaw = { pointerId: event.pointerId, button, direction };
     button.classList.add('active');
     updateStickReadouts();
@@ -197,30 +216,73 @@ function getCurrentControlInput(forDisplay = false): ControlInputState {
   return buildControlInput(
     {
       throttle: inhibitFlightInput ? 0 : leftStick.getY(),
-      yawRight: inhibitFlightInput ? 0 : (heldYaw ? heldYaw.direction * TOUCH_YAW_INPUT : gamepadYaw),
+      yawRight: inhibitFlightInput ? 0 : (heldYaw ? heldYaw.direction * TOUCH_YAW_INPUT : leftStick.getX()),
       rollRight: inhibitFlightInput ? 0 : rightStick.getX(),
       pitchForward: inhibitFlightInput ? 0 : rightStick.getY(),
     },
     {
       armed: isArmed,
       kill: isKillLatch,
-      halfRate: false,
+      halfRate,
       rollTrimDeg: 0.0,
       pitchTrimDeg: 0.0,
     }
   );
 }
 
+function setText(element: HTMLElement, text: string): void {
+  if (element.textContent !== text) element.textContent = text;
+}
+
+function renderAxis(fill: HTMLElement, value: number): void {
+  fill.style.transform = `scaleX(${value})`;
+}
+
 function updateStickReadouts(): void {
   if (leftStick.isDragging()) directThrEngaged = false;
   const input = getCurrentControlInput(true);
-  valThr.textContent = `${Math.round(input.throttle * 100)}%`;
-  throttleFill.style.height = `${input.throttle * 100}%`;
-  valYaw.textContent = `${Math.round(input.yaw * 180)}°/s`;
-  valPitch.textContent = `${(input.pitch * CTRL_TILT_STANDARD_DEG).toFixed(1)}°`;
-  valRoll.textContent = `${(input.roll * CTRL_TILT_STANDARD_DEG).toFixed(1)}°`;
+  const tilt = tiltLimitDeg(input.halfRate);
+  const throttlePct = input.throttle * 100;
+  // 怠速边界附近显示到协议精度，避免 5.1% 被读成 5%。
+  const digits = Math.abs(input.throttle - SAFETY_ARM_MAX_THROTTLE) < 0.01 ? 1 : 0;
+  setText(valThr, `${throttlePct.toFixed(digits)}%`);
+  setText(valYaw, `${Math.round(input.yaw * CTRL_YAW_RATE_DPS)}°/s`);
+  setText(valPitch, `${(input.pitch * tilt).toFixed(1)}°`);
+  setText(valRoll, `${(input.roll * tilt).toFixed(1)}°`);
+  renderAxis(throttleFill, input.throttle);
+  renderAxis(yawFill, input.yaw);
+  renderAxis(pitchFill, input.pitch);
+  renderAxis(rollFill, input.roll);
   updateArmHint();
 }
+
+function canChangeProfile(): boolean {
+  return !isArmed && (bleController.getMode() === 'disconnected' ||
+    (telemetryIsFresh() && latestTelemetry?.state === FlightState.LOCKED));
+}
+
+function selectProfile(split: boolean, reduced: boolean): void {
+  if (!canChangeProfile()) return;
+  cancelArmHold();
+  resetFlightInputs();
+  splitThrottle = split;
+  halfRate = reduced;
+  leftStick.setHorizontalEnabled(!split);
+  app.dataset.layout = split ? 'split' : 'mode2';
+  document.getElementById('stick-left-panel')!.setAttribute('aria-label',
+    split ? '左杆只调油门，按键转向' : '左杆，油门和偏航');
+  layoutLabel.textContent = split ? '独立油门' : 'MODE 2';
+  rateLabel.textContent = `${reduced ? '小舵量' : '标准'} ±${tiltLimitDeg(reduced)}°`;
+  layoutHelp.textContent = split
+    ? '左杆只调油门，松手保持。按住左转或右转控制机头，松手停止转向。右杆控制俯仰和横滚。'
+    : mode2Help;
+  layoutButtons.forEach((btn, i) => btn.setAttribute('aria-pressed', String(i === Number(split))));
+  rateButtons.forEach((btn, i) => btn.setAttribute('aria-pressed', String(i === Number(reduced))));
+  updateStickReadouts();
+}
+
+layoutButtons.forEach((btn, i) => btn.addEventListener('click', () => selectProfile(i === 1, halfRate)));
+rateButtons.forEach((btn, i) => btn.addEventListener('click', () => selectProfile(splitThrottle, i === 1)));
 
 function telemetryIsFresh(): boolean {
   return latestTelemetry !== null && performance.now() - lastTelemetryMs <= TELEMETRY_FRESH_MS;
@@ -231,18 +293,24 @@ function armBlockReason(): string | null {
   const telem = latestTelemetry;
   if (mode === 'connecting') return '正在连接飞控';
   if (mode === 'disconnected') return '连接飞控或开启仿真';
+  if (prevKillBtnPressed) return '先松开手柄急停键';
+  if (!gamepadThrottleReady) return '先将手柄油门回中';
   if (!telem || !telemetryIsFresh()) return '等待飞控遥测';
   if (telem.state === FlightState.FAILSAFE) return '飞控故障锁存 · 等待上锁确认';
   if (telem.state !== FlightState.LOCKED) return '等待飞控上锁确认';
   if (leftStick.getY() > SAFETY_ARM_MAX_THROTTLE) return '先将油门降至 5% 以内';
   if (telem.vbatV < SAFETY_VBAT_WARN_V) return '电池低于 3.50 V · 禁止解锁';
+  if (telem.vbatV > CTRL_VBAT_MAX_V) return '1S 电压异常 · 检查分压与采样';
   if (!isArmTiltAllowed(telem.rollDeg, telem.pitchDeg)) return '请放平机身 · 倾角过大';
   return null;
 }
 
 function updateArmHint(): void {
   const pending = armRequestTimer !== null;
-  const confirmed = isArmed && !pending && latestTelemetry?.state !== FlightState.FAILSAFE;
+  const fresh = telemetryIsFresh();
+  const confirmed = isArmed && !pending && fresh && latestTelemetry?.state !== FlightState.FAILSAFE;
+  if (!fresh && !app.classList.contains('stale')) clearTelemetryDisplay();
+  if (settingsDialog.open) updateProfileAvailability();
   let hint: string;
   let label = '长按 解锁';
   let warning = false;
@@ -250,7 +318,7 @@ function updateArmHint(): void {
     label = pending ? '长按 取消解锁' : '长按 上锁';
     if (pending) {
       hint = '等待飞控确认 · 请保持机身静止';
-    } else if (!telemetryIsFresh()) {
+    } else if (!fresh) {
       hint = '飞控遥测超时';
       warning = true;
     } else if (latestTelemetry?.state === FlightState.FAILSAFE) {
@@ -261,17 +329,24 @@ function updateArmHint(): void {
       hint = '低压保护已锁存 · 油门已受限';
       warning = true;
     } else {
-      hint = '飞控已确认解锁';
+      hint = latestTelemetry?.state === FlightState.LOWBAT_WARN ? '电池低压 · 请尽快降落'
+        : leftStick.getY() <= SAFETY_ARM_MAX_THROTTLE ? '油门 ≤5% · 怠速区' : '飞控已确认解锁';
+      warning = latestTelemetry?.state === FlightState.LOWBAT_WARN;
     }
   } else {
     const block = armBlockReason();
     warning = block !== null;
     hint = block ?? (isKillLatch ? '急停已锁存 · 长按重新解锁' : '保持机身静止 · 长按解锁');
   }
-  if (armHint.textContent !== hint) armHint.textContent = hint;
-  if (btnArmToggle.textContent !== label) btnArmToggle.textContent = label;
+  setText(armHint, hint);
+  setText(armLabel, label);
   armHint.classList.toggle('warn', warning);
   btnArmToggle.classList.toggle('armed', confirmed);
+  // 等待解锁确认或撤防回执时，避免切换链路使正在发送的帧失效。
+  const switchingBlocked = isArmed || bleController.getMode() === 'connecting' ||
+    (fresh && latestTelemetry?.state !== FlightState.LOCKED);
+  btnBleConnect.toggleAttribute('disabled', switchingBlocked);
+  btnSimToggle.toggleAttribute('disabled', switchingBlocked);
   const pressed = String(confirmed);
   if (btnArmToggle.getAttribute('aria-pressed') !== pressed) {
     btnArmToggle.setAttribute('aria-pressed', pressed);
@@ -288,13 +363,12 @@ function clearArmRequest(): void {
 function resetFlightInputs(): void {
   directThrEngaged = false;
   releaseTouchYaw();
-  gamepadYaw = 0;
   rightStick.resetAllAxes();
   leftStick.resetAllAxes();
 }
 
 // ==================== 紧急安全撤防 / 急停统一入口 ====================
-function triggerEmergencyKill(msg = '已触发紧急急停 (KILL)！油门已归零并强制上锁。'): void {
+function triggerEmergencyKill(msg = '已触发急停，油门已归零。'): void {
   cancelArmHold();
   if (settingsDialog.open) {
     settingsDialog.close();
@@ -302,7 +376,6 @@ function triggerEmergencyKill(msg = '已触发紧急急停 (KILL)！油门已归
   buzz([120, 60, 120]);
   isKillLatch = true;
   setArmedState(false);
-  resetFlightInputs();
   void bleController.sendEmergencyKillBurst();
   showAlert(msg);
 }
@@ -320,8 +393,7 @@ function handleSafetyEvent(reason: SafetyEventReason): void {
       settingsDialog.close();
     }
     setArmedState(false);
-  }
-  if (outcome.zeroThrottle && outcome.releaseSpringAxes) {
+  } else if (outcome.zeroThrottle && outcome.releaseSpringAxes) {
     resetFlightInputs();
   }
   if (outcome.sendKillBurst) {
@@ -332,41 +404,55 @@ function handleSafetyEvent(reason: SafetyEventReason): void {
   }
 }
 
+function clearTelemetryDisplay(): void {
+  app.classList.add('stale');
+  vbatVal.textContent = '— V';
+  vbatBox.className = 'metric-box';
+  flightStatePill.textContent = latestTelemetry ? '遥测超时' : '等待遥测';
+  flightStatePill.title = '';
+  flightStatePill.className = 'state-pill state-warn';
+  attRoll.textContent = attPitch.textContent = attYaw.textContent = '—';
+  horizonPlate.style.transform = '';
+  bankIndex.style.transform = '';
+  m1Bar.style.height = m2Bar.style.height = m3Bar.style.height = m4Bar.style.height = '0%';
+  motorValues.forEach((element) => { element.textContent = '—'; });
+  loopUsVal.textContent = '—';
+}
+
+function updateProfileAvailability(): void {
+  const disabled = !canChangeProfile();
+  for (const button of [...layoutButtons, ...rateButtons, btnThrMode]) {
+    if (button.hasAttribute('disabled') !== disabled) button.toggleAttribute('disabled', disabled);
+  }
+}
+
 // ==================== 初始化 BLE 与仿真控制器 ====================
 const bleController = new UavBleController(getCurrentControlInput, {
   onModeChange: (mode: ConnectionMode, deviceName: string) => {
     latestTelemetry = null;
+    clearTelemetryDisplay();
     prevTelemState = FlightState.LOCKED;
     connectionDetail.textContent = deviceName;
     connLabel.textContent = mode === 'simulator' ? '离线仿真' : deviceName;
     connLabel.title = deviceName;
     connDot.className = 'status-dot';
-    btnBleConnect.toggleAttribute('disabled', mode === 'connecting');
-    btnSimToggle.toggleAttribute('disabled', mode === 'connecting');
-    btnSimToggle.classList.toggle('btn-sim-active', mode === 'simulator');
     btnSimToggle.textContent = mode === 'simulator' ? '停止离线仿真' : '开启离线仿真';
     btnSimToggle.setAttribute('aria-pressed', String(mode === 'simulator'));
     if (mode === 'ble-web' || mode === 'ble-native') {
       connDot.classList.add('online');
-      btnBleConnect.textContent = '断开 BLE';
+      bleLabel.textContent = '断开蓝牙';
       simToolbar.style.display = 'none';
     } else if (mode === 'simulator') {
       connDot.classList.add('sim');
-      btnBleConnect.textContent = '连接蓝牙';
+      bleLabel.textContent = '连接蓝牙';
       simToolbar.style.display = 'flex';
     } else {
-      btnBleConnect.textContent = mode === 'connecting' ? '连接中…' : '连接蓝牙';
+      bleLabel.textContent = mode === 'connecting' ? '连接中…' : '连接蓝牙';
       simToolbar.style.display = 'none';
-      vbatVal.textContent = '— V';
-      vbatBox.className = 'metric-box';
       flightStatePill.textContent = mode === 'connecting' ? '连接中' : '未连接';
       flightStatePill.className = 'state-pill state-locked';
-      attRoll.textContent = attPitch.textContent = attYaw.textContent = '—';
-      horizonPlate.style.transform = '';
-      m1Bar.style.height = m2Bar.style.height = m3Bar.style.height = m4Bar.style.height = '0%';
-      motorValues.forEach((element) => { element.textContent = '—'; });
-      txHzVal.textContent = '0 Hz';
-      loopUsVal.textContent = '— us';
+      txHzVal.textContent = diagHz.textContent = '0 Hz';
+      hexFrameView.textContent = '—';
       // 断线立即执行安全上锁与油门归零
       handleSafetyEvent('ble-disconnect');
     }
@@ -375,6 +461,7 @@ const bleController = new UavBleController(getCurrentControlInput, {
 
   onTelemetry: (telem: TelemetryState) => {
     latestTelemetry = telem;
+    if (app.classList.contains('stale')) app.classList.remove('stale');
     lastTelemetryMs = performance.now();
     if (armRequestTimer !== null && telem.state !== FlightState.LOCKED) {
       clearArmRequest();
@@ -382,8 +469,10 @@ const bleController = new UavBleController(getCurrentControlInput, {
     } else if (isArmed && armRequestTimer === null && telem.state === FlightState.LOCKED && prevTelemState !== FlightState.LOCKED) {
       // 飞控已上锁，停止发送解锁位，避免旧请求触发再次解锁。
       setArmedState(false);
-      resetFlightInputs();
       showAlert('飞控报告已上锁。重新解锁需再次长按。');
+    }
+    if (telem.state === FlightState.FAILSAFE && prevTelemState !== FlightState.FAILSAFE) {
+      resetFlightInputs();
     }
     // 0. 进入故障/迫降态时手机强振提醒（只在状态跳变时触发一次）
     if (telem.state !== prevTelemState) {
@@ -396,37 +485,28 @@ const bleController = new UavBleController(getCurrentControlInput, {
     }
 
     // 1. 更新安全状态徽章
-    flightStatePill.textContent = FLIGHT_STATE_LABELS[telem.state].replace(/^.*\((.*)\)$/, '$1');
-    flightStatePill.title = FLIGHT_STATE_LABELS[telem.state];
-    flightStatePill.className = 'state-pill';
-    if (telem.state === FlightState.LOCKED) {
-      flightStatePill.classList.add('state-locked');
-    } else if (telem.state === FlightState.ARMED) {
-      flightStatePill.classList.add('state-armed');
-    } else if (telem.state === FlightState.LOWBAT_WARN) {
-      flightStatePill.classList.add('state-warn');
-    } else {
-      flightStatePill.classList.add('state-failsafe');
-    }
+    const stateLabel = FLIGHT_STATE_LABELS[telem.state];
+    setText(flightStatePill, stateLabel.replace(/^.*\((.*)\)$/, '$1'));
+    const tone = telem.state === FlightState.LOCKED ? 'locked'
+      : telem.state === FlightState.ARMED ? 'armed'
+      : telem.state === FlightState.LOWBAT_WARN ? 'warn' : 'failsafe';
+    const stateClass = `state-pill state-${tone}`;
+    if (flightStatePill.className !== stateClass) flightStatePill.className = stateClass;
+    if (flightStatePill.title !== stateLabel) flightStatePill.title = stateLabel;
 
-    // 2. 更新 1S 电池电压与分级告警色
-    vbatVal.textContent = `${telem.vbatV.toFixed(2)} V`;
-    vbatBox.className = 'metric-box';
-    if (telem.vbatV < SAFETY_VBAT_LAND_V) {
-      vbatBox.classList.add('danger');
-    } else if (telem.vbatV < SAFETY_VBAT_WARN_V) {
-      vbatBox.classList.add('warn');
-    }
+    setText(vbatVal, `${telem.vbatV.toFixed(2)} V`);
+    vbatBox.classList.toggle('danger', telem.vbatV < SAFETY_VBAT_LAND_V || telem.vbatV > CTRL_VBAT_MAX_V);
+    vbatBox.classList.toggle('warn', telem.vbatV >= SAFETY_VBAT_LAND_V && telem.vbatV < SAFETY_VBAT_WARN_V);
+    setText(loopUsVal, bleController.getMode() === 'simulator' ? '—' : `${telem.loopUs} μs`);
 
-    // 3. 更新控制环耗时
-    loopUsVal.textContent = bleController.getMode() === 'simulator' ? '—' : `${telem.loopUs} us`;
-
-    // 4. 更新人工地平仪与欧拉角（FRD：+Roll 右倾地平线逆时针旋，+Pitch 抬头天际线下移露蓝天）
-    attRoll.textContent = `${telem.rollDeg.toFixed(1)}°`;
-    attPitch.textContent = `${telem.pitchDeg.toFixed(1)}°`;
-    attYaw.textContent = `${telem.yawDeg.toFixed(1)}°`;
-    const pitchPx = Math.max(-30, Math.min(30, telem.pitchDeg * 0.9));
-    horizonPlate.style.transform = `rotate(${-telem.rollDeg}deg) translateY(${pitchPx}px)`;
+    // FRD 右倾时地平线逆时针旋转，抬头时地平线下移。每 10° 移动表盘直径的 14%。
+    setText(attRoll, `${telem.rollDeg.toFixed(1)}°`);
+    setText(attPitch, `${telem.pitchDeg.toFixed(1)}°`);
+    setText(attYaw, `${telem.yawDeg.toFixed(1)}°`);
+    const pitchOffset = Math.max(-25, Math.min(25, telem.pitchDeg * 0.7));
+    horizonPlate.style.transform = `rotate(${-telem.rollDeg}deg) translateY(${pitchOffset}%)`;
+    horizonPlate.style.setProperty('--ladder-center', `${50 - 2 * pitchOffset}%`);
+    bankIndex.style.transform = `rotate(${-telem.rollDeg}deg)`;
 
     // 5. 更新 4 路电机柱状条
     m1Bar.style.height = `${telem.motorPct[0]}%`;
@@ -434,14 +514,15 @@ const bleController = new UavBleController(getCurrentControlInput, {
     m3Bar.style.height = `${telem.motorPct[2]}%`;
     m4Bar.style.height = `${telem.motorPct[3]}%`;
     motorValues.forEach((element, index) => {
-      element.textContent = `${Math.round(telem.motorPct[index])}%`;
+      setText(element, `${Math.round(telem.motorPct[index])}%`);
     });
     updateArmHint();
   },
 
   onTxFrame: (frame: Uint8Array, txRateHz: number) => {
-    hexFrameView.textContent = formatHexFrame(frame);
-    txHzVal.textContent = `${txRateHz} Hz`;
+    if (settingsDialog.open) hexFrameView.textContent = formatHexFrame(frame);
+    setText(txHzVal, `${txRateHz} Hz`);
+    setText(diagHz, txHzVal.textContent!);
   },
 
   onError: (msg: string) => {
@@ -451,6 +532,7 @@ const bleController = new UavBleController(getCurrentControlInput, {
 
 // ==================== 安全解锁联锁与急停按钮逻辑 ====================
 function setArmedState(targetArmed: boolean): void {
+  cancelArmHold();
   if (targetArmed) {
     const block = armBlockReason();
     if (block) {
@@ -458,28 +540,27 @@ function setArmedState(targetArmed: boolean): void {
       return;
     }
     isKillLatch = false;
+    alertBanner.style.display = 'none';
     isArmed = true;
     armRequestTimer = globalThis.setTimeout(() => {
       setArmedState(false);
-      resetFlightInputs();
       showAlert('解锁未获确认。请保持机身平放静止，待飞控就绪后重试。');
     }, ARM_CONFIRM_TIMEOUT_MS);
   } else {
     clearArmRequest();
     isArmed = false;
-    releaseTouchYaw();
-    gamepadYaw = 0;
-    updateStickReadouts();
+    resetFlightInputs();
   }
   updateArmHint();
 }
 
-// 解锁/上锁必须长按 0.6s（带进度条）：手机上拇指擦碰不会误解锁，更不会在飞行中误上锁断电机；
-// 真正的紧急情况用单击 KILL。键盘/辅助功能触发的 click（detail === 0）仍可直接切换。
+// 键盘与触屏均需长按。记录按下时的意图，避免上锁途中状态变化反向触发解锁。
 const ARM_HOLD_MS = 600;
 let armHoldTimer: ReturnType<typeof setTimeout> | null = null;
+let armPointer: number | null = null;
 
 function cancelArmHold(): void {
+  armPointer = null;
   if (armHoldTimer !== null) {
     clearTimeout(armHoldTimer);
     armHoldTimer = null;
@@ -487,24 +568,52 @@ function cancelArmHold(): void {
   btnArmToggle.classList.remove('holding');
 }
 
-btnArmToggle.addEventListener('pointerdown', (e: PointerEvent) => {
-  e.preventDefault();
-  cancelArmHold();
+function beginArmHold(pointerId: number | null = null): void {
+  if (armHoldTimer !== null) return;
+  const target = !isArmed;
+  if (target) {
+    const block = armBlockReason();
+    if (block) {
+      showAlert(block);
+      return;
+    }
+  }
+  armPointer = pointerId;
   btnArmToggle.classList.add('holding');
   armHoldTimer = globalThis.setTimeout(() => {
     armHoldTimer = null;
     btnArmToggle.classList.remove('holding');
-    setArmedState(!isArmed);
+    if (isArmed === target) return;
+    setArmedState(target);
     buzz(isArmed ? [30, 40, 30] : [60]);
   }, ARM_HOLD_MS);
-});
-for (const evt of ['pointerup', 'pointercancel', 'pointerleave'] as const) {
-  btnArmToggle.addEventListener(evt, cancelArmHold);
 }
-btnArmToggle.addEventListener('click', (e: MouseEvent) => {
-  if (e.detail === 0) {
-    setArmedState(!isArmed);
+btnArmToggle.addEventListener('pointerdown', (e: PointerEvent) => {
+  if (e.button !== 0 || armHoldTimer !== null) return;
+  e.preventDefault();
+  beginArmHold(e.pointerId);
+});
+// 触屏隐式捕获指针，滑出按钮时可能没有 pointerleave。
+btnArmToggle.addEventListener('pointermove', (e) => {
+  if (armPointer !== e.pointerId || armHoldTimer === null) return;
+  const rect = btnArmToggle.getBoundingClientRect();
+  if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
+    cancelArmHold();
   }
+});
+for (const evt of ['pointerup', 'pointercancel', 'pointerleave', 'lostpointercapture'] as const) {
+  btnArmToggle.addEventListener(evt, (e) => {
+    if (armPointer === e.pointerId) cancelArmHold();
+  });
+}
+btnArmToggle.addEventListener('blur', cancelArmHold);
+btnArmToggle.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  if (!e.repeat) beginArmHold();
+});
+btnArmToggle.addEventListener('keyup', (e) => {
+  if (e.key === 'Enter') cancelArmHold();
 });
 btnArmToggle.addEventListener('contextmenu', (e: Event) => e.preventDefault());
 
@@ -514,21 +623,32 @@ document.getElementById('btn-fullscreen')!.addEventListener('click', () => {
 // 禁止整页长按弹出系统菜单（会打断触控并可能触发 blur）
 document.addEventListener('contextmenu', (e: Event) => e.preventDefault());
 
-// 红色急停按钮：最高优先级瞬发 KILL 帧 + 油门归零 + 上锁
-btnKill.addEventListener('click', () => {
-  triggerEmergencyKill();
-});
-document.getElementById('btn-dialog-kill')!.addEventListener('click', () => {
-  triggerEmergencyKill();
-});
+// 双拇指打杆时额外的触点未必产生 click，急停在按下瞬间执行。键盘与辅助技术保留 click。
+for (const button of [btnKill, document.getElementById('btn-dialog-kill')!]) {
+  button.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    triggerEmergencyKill();
+  });
+  button.addEventListener('click', (event) => {
+    if (event.detail === 0) triggerEmergencyKill();
+  });
+}
 
 // 状态 / 工具弹窗：关闭按钮、点遮罩背景、Esc 都可顺畅退出，彻底杜绝卡死
-btnSettings.addEventListener('click', () => {
+function releaseTouchControls(): void {
+  cancelArmHold();
   releaseTouchYaw();
-  gamepadYaw = 0;
   rightStick.releaseSpringAxes();
   leftStick.releaseSpringAxes();
-  updateStickReadouts();
+}
+
+// 横竖屏切换后旧触点坐标不再有效。油门仍保持，重新落指不会跳变。
+window.matchMedia('(orientation: portrait)').addEventListener('change', releaseTouchControls);
+
+btnSettings.addEventListener('click', () => {
+  releaseTouchControls();
+  updateProfileAvailability();
   if (typeof settingsDialog.showModal === 'function') {
     settingsDialog.showModal();
   } else {
@@ -567,18 +687,18 @@ btnZeroThr.addEventListener('click', () => {
 });
 
 btnThrMode.addEventListener('click', () => {
+  if (!canChangeProfile()) return;
   gamepadThrMode = gamepadThrMode === 'incremental' ? 'direct' : 'incremental';
+  gamepadThrottleReady = true;
   directThrEngaged = false;
   directWaitWarned = false;
-  btnThrMode.textContent = gamepadThrMode === 'incremental' ? '油门模式: 增量' : '油门模式: 直映';
+  btnThrMode.textContent = gamepadThrMode === 'incremental' ? '增量油门' : '直映油门';
 });
 
 btnBleConnect.addEventListener('click', () => {
+  if (isArmed) return;
   const mode = bleController.getMode();
   if (mode === 'ble-web' || mode === 'ble-native') {
-    if (isArmed) {
-      triggerEmergencyKill('断开 BLE 前已自动强制上锁并归零油门。');
-    }
     bleController.disconnect();
   } else {
     bleController.connectBle();
@@ -586,9 +706,7 @@ btnBleConnect.addEventListener('click', () => {
 });
 
 btnSimToggle.addEventListener('click', () => {
-  if (isArmed) {
-    triggerEmergencyKill('切换仿真模式前已急停并上锁，油门已归零。');
-  }
+  if (isArmed) return;
   if (bleController.getMode() === 'simulator') {
     bleController.disconnect();
   } else {
@@ -636,12 +754,10 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
 });
 
 // ==================== 物理游戏手柄 (Web Gamepad API) 接入 ====================
-let prevKillBtnPressed = false;
-
 new GamepadPoller(
   (pad: Gamepad, dtSec: number) => {
     gamepadRow.hidden = false;
-    gamepadStatus.textContent = `手柄: ${pad.id.slice(0, 16)}`;
+    setText(gamepadStatus, `手柄 · ${pad.id.slice(0, 16)}`);
 
     // 标准手柄映射：axes[0]=左X(Yaw), axes[1]=左Y(Throttle), axes[2]=右X(Roll), axes[3]=右Y(PitchForward)
     const lx = applyAxisDeadzone(pad.axes[0] ?? 0, 0.05);
@@ -649,14 +765,27 @@ new GamepadPoller(
     const rx = applyAxisDeadzone(pad.axes[2] ?? 0, 0.05);
     const ryForward = applyAxisDeadzone(-(pad.axes[3] ?? 0), 0.05);
 
+    const killPressed = Boolean(pad.buttons[1]?.pressed);
+    const killEdge = killPressed && !prevKillBtnPressed;
+    prevKillBtnPressed = killPressed;
+    // 急停后不允许每帧轮询重新累积油门。直映模式仍须通过软接管。
+    gamepadThrottleReady = !isKillLatch || gamepadThrMode === 'direct' || Math.abs(rawLeftYUp) <= 0.08;
+    if (killEdge) {
+      triggerEmergencyKill('实体手柄急停键 (B) 触发紧急停机！油门已归零并上锁。');
+    }
+    if (killPressed || isKillLatch) {
+      updateArmHint();
+      return;
+    }
+
     // 右摇杆 (Roll / Pitch)：只要手指没在屏幕上拖拽，每帧显式同步（含死区显式写入 0.0！）
     if (!rightStick.isDragging()) {
       rightStick.setNormalized(rx, ryForward);
     }
 
     // 实体手柄保留 Mode 2。触屏操控优先，实体偏航回中时显式写入 0.0。
-    gamepadYaw = heldYaw || leftStick.isDragging() || rightStick.isDragging() || isKillLatch ? 0 : lx;
     if (!leftStick.isDragging()) {
+      leftStick.setYaw(heldYaw || rightStick.isDragging() ? 0 : lx);
       if (gamepadThrMode === 'incremental') {
         const nextThr = computeIncrementalThrottle(leftStick.getY(), rawLeftYUp, dtSec, 0.08);
         leftStick.setThrottle(nextThr);
@@ -673,17 +802,11 @@ new GamepadPoller(
       }
     }
 
-    // B 键 (buttons[1]) 映射为紧急上锁急停（边沿触发，防按住连发）
-    const killPressed = Boolean(pad.buttons[1]?.pressed);
-    if (killPressed && !prevKillBtnPressed) {
-      triggerEmergencyKill('实体手柄急停键 (B) 触发紧急停机！油门已归零并上锁。');
-    }
-    prevKillBtnPressed = killPressed;
-
     updateStickReadouts();
   },
   () => {
     prevKillBtnPressed = false;
+    gamepadThrottleReady = true;
     directThrEngaged = false;
     directWaitWarned = false;
     gamepadRow.hidden = true;
@@ -694,4 +817,4 @@ new GamepadPoller(
 // 默认启动离线仿真闭环，方便打开页面即刻体验摇杆与安全状态机
 updateStickReadouts();
 bleController.startSimulator();
-globalThis.setInterval(updateArmHint, 250);
+globalThis.setInterval(updateArmHint, 100);

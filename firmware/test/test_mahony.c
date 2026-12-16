@@ -113,6 +113,24 @@ int main(void) {
     printf("After 0.5s of 2.12g lateral accel | Roll: %6.2f deg\n", RAD2DEG(euler.roll));
     CHECK(fabsf(RAD2DEG(euler.roll)) < 1e-4f, "Test 4: >1.5g accel is rejected, roll stays 0.0 deg");
 
+    float worst = 0.0f;
+    for (int r = -180; r <= 180; r += 3) {
+        for (int p = -90; p <= 90; p += 3) {
+            float roll = DEG2RAD(r), pitch = DEG2RAD(p);
+            Vector3_t g = {-sinf(pitch), sinf(roll) * cosf(pitch), cosf(roll) * cosf(pitch)};
+            mahony_align_gravity(&ahrs, g);
+            float tilt = mahony_tilt_cosine(&ahrs);
+            if (!isfinite(tilt)) worst = INFINITY;
+            worst = fmaxf(worst, fabsf(tilt - g.z));
+        }
+    }
+    CHECK(worst < 1e-6f, "R33 matches gravity across roll and pitch, including vertical and inverted");
+    mahony_reset(&ahrs);
+    ahrs.q0 = 0;
+    CHECK(!isfinite(mahony_tilt_cosine(&ahrs)), "zero quaternion is invalid");
+    ahrs.q3 = INFINITY;
+    CHECK(!isfinite(mahony_tilt_cosine(&ahrs)), "infinite yaw component is invalid");
+
     printf("======================================================================\n");
     if (g_failures == 0) {
         printf("ALL MAHONY TESTS PASSED!\n");

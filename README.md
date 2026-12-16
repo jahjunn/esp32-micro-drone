@@ -6,6 +6,9 @@
 > 目标：**能姿态自稳、航向锁定、手动飞行、短时小范围悬停**（允许漂移）。
 > 不追求高精度定点/定高，先把"能大致飞"跑通。
 
+**当前阶段为无桨台架联调前的软件验证。** v9 固件的 M3 已从 GPIO3 改为 GPIO6。
+使用旧接线或不同开发板前，请先看[软硬件对接表与验收记录](docs/BENCH.md)。尚无实飞数据。
+
 ## 能力边界
 
 | 能力 | 是否支持 |
@@ -28,8 +31,8 @@
 | 驱动 | AO3400（N-MOS）×4 + SS34 续流 ×4 |
 | 电池 | 1S 3.7V 600mAh ≥25C |
 | 电源 | 1S → MT3608 升 5V → ESP32；VBAT 分压进 ADC |
-| 机架 | 嘉立创异形 PCB（100mm 对角轴距） |
-| 控制 | ESP32-S3 BLE GATT（7.5–15ms 连接间隔）+ 跨平台手柄/地面站（Web Bluetooth / Gamepad / Capacitor App） |
+| 机架 | v9 异形 PCB（118.8 mm 对角轴距，φ8.7 mm 电机孔） |
+| 控制 | ESP32-S3 BLE GATT（请求 7.5–15ms 连接间隔）+ 跨平台手柄/地面站（Web Bluetooth / Gamepad / Capacitor App） |
 
 **成本**：必购 ≈¥78（PCB 用打样券 ≈¥70）。
 
@@ -41,13 +44,13 @@
 - **通信协议**：13B 下行控制帧（`0xAA 0x55`）+ 19B 上行遥测帧（`0x55 0xAA`），小端序紧凑二进制 + CRC-8 校验
 - **算法**：二阶巴特沃斯 LPF（陀螺80Hz / 加计40Hz）+ Mahony 四元数 + 串级 PID + 保均值抗饱和 Quad-X 混控
 - **输出**：LEDC 4× PWM，20kHz / 10bit
-- **安全**：五态安全状态机（失联 500ms / 倾角分级救机与 Sticky Failsafe 锁死、3.5V 一级低压告警、3.3V 二级低压自动回平缓降、解锁四重联锁、电机总闸门 + 物理急停）
+- **安全**：失联超过 500 ms、倾角分级保护、3.5 V 低压告警、3.3 V 以下锁存回平和限油门。无高度反馈，无法保证下降速度。地面站急停依赖 BLE，GPIO10 开关未接入固件。
 
 ## 移动端触屏地面站界面
 
-极简横屏双拇指 Web 地面站（支持 Android Chrome/Edge 浏览器、实体手柄接入与安全状态/混控离线仿真）：
+支持横竖屏的双拇指 Web 地面站（支持 Android Chrome/Edge 浏览器、实体手柄接入与安全状态/混控离线仿真）：
 
-| 主操控界面（人工地平仪 / 实时电压 / 双拇指摇杆） | 设置与仿真测试弹窗（原生 `<dialog>` / 零死区触控） |
+| 主操控界面（人工地平仪 / 实时电压 / 双拇指摇杆） | 设置与仿真测试弹窗（原生 `<dialog>` / 布局与舵量切换） |
 |:---:|:---:|
 | ![地面站主界面](docs/images/controller-cockpit.jpg) | ![设置与仿真面板](docs/images/controller-dialog.jpg) |
 
@@ -62,7 +65,7 @@
 │   ├── ERRATA.md          # 代码审查纠错与验收台账
 │   ├── WOKWI_SIMULATION.md # Wokwi 飞控仿真说明（在线工程 + 原理解析）
 │   └── reviews/           # 按日期归档的完整评审报告
-├── hardware/              # 板框 DXF 与生成脚本（v1–v8）
+├── hardware/              # 板框 DXF 与生成脚本，当前以 v9 为准
 ├── firmware/              # 机载固件（ESP32-S3 双核飞控、外设驱动、BLE 通信与 C 桌面测试）
 │   ├── platformio.ini     # N16R8 编译与分区配置（锁定 espressif32@6.9.0）
 │   ├── src/
@@ -72,22 +75,25 @@
 │   │   ├── flight/        # 飞控算法（types / biquad_lpf / mahony / pid / mixer / safety / controller）
 │   │   └── comm/          # BLE GATT 服务端与二进制协议（protocol.h / ble_server.*）
 │   └── test/              # C 桌面单测和闭环场景测试
-└── controller/            # 移动端触屏地面站（油门与方向分区 + Gamepad + Web Bluetooth + 离线仿真）
+└── controller/            # 移动端触屏地面站（Mode 2 双杆 / 独立油门 + Gamepad + Web Bluetooth + 离线仿真）
 ```
 
 ## 快速开始
 
-> 前端地面站与离线仿真闭环已通过桌面自动化验收；机载固件源码与 C 单测已合拢，正在终端编译与无桨台架联调。
+从仓库根目录运行。桌面回归使用 Node.js 24、GCC 和 G++，无需开发板。固件构建使用 PlatformIO Core 6.2.0。
 
-1. 阅读 `docs/ARCHITECTURE.md` 了解方案；
-2. 按 `docs/BOM.md` 采购；
-3. 按 `docs/WORKPLAN.md` 与 `docs/ERRATA.md` 逐项验收；
-4. 使用 Node.js 24 运行地面站自检并启动开发服务（手机局域网 HTTP 仅用于界面与仿真，真实 BLE 连接见 `controller/README.md`）：
-   ```powershell
-   D:\Nodejs\node.exe controller/test/verify_protocol.mjs
-   D:\Nodejs\node.exe controller/test/verify_controller.mjs
-   D:\Nodejs\node.exe controller/dev_server.mjs
-   ```
+```sh
+node firmware/test/verify.mjs
+npm --prefix controller ci
+npm --prefix controller test
+npm --prefix controller run build
+pio run -d firmware
+```
+
+首条命令自动执行 C 单测、18 组合成闭环场景、C++ 驱动模拟与地面站双向协议回放。附加 `--debug` 可关闭编译优化复核。最后一条只编译，不烧录。
+
+只体验离线仿真可运行 `node controller/dev_server.mjs`，按终端提示在浏览器中打开。手机局域网 HTTP 仅用于界面和仿真，真实 BLE 连接见[地面站说明](controller/README.md)。
+当前 BLE 控制特征未配置操作者身份认证，仅限受控环境联调。
 
 ## 在线仿真（Wokwi）
 
@@ -111,7 +117,7 @@
 | 阶段 | 状态 |
 |------|------|
 | P0 选型/BOM | ✅ 完成 |
-| P1 硬件 | 🟡 板框 v8 已有，**电机位待改配 φ8.6 8520 孔位** |
+| P1 硬件 | 🟡 v9 板框、原理图和 PCB 指南已有，待确认开发板封装和实物装配 |
 | P2 软件环境 | ✅ `platformio.ini`（N16R8 `espressif32@6.9.0`）、`config.h` 与全仓工程骨架就绪 |
 | P3 驱动与通信 | ✅ `mpu6050`、`qmc5883p`、`motor_out`、`vbat`、`status_led`（WS2812 五态/校准灯语）、`ble_server`、`protocol.h` 全部落盘并通过 PlatformIO 固件编译 |
 | P4 算法+单测 | ✅ 串级 PID 总控、C 桌面测试与固件构建通过，闭环仿真范围见 `docs/ERRATA.md` |

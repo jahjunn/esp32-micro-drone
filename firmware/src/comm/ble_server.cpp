@@ -1,4 +1,5 @@
 #include "ble_server.h"
+#include "command_rx.h"
 
 #if defined(ARDUINO)
 #include <Arduino.h>
@@ -11,14 +12,11 @@
 // 内部跨核共享状态（Core0 BLE 回调写入，Core1 400Hz 控制环读取）
 // ============================================================================
 static portMUX_TYPE     s_cmd_mux        = portMUX_INITIALIZER_UNLOCKED;
-static ControlCommand_t s_latest_cmd     = { 0.0f, 0.0f, 0.0f, 0.0f, false };
-static uint32_t         s_last_rx_ms     = 0U;
-static bool             s_has_valid_rx   = false;
+static CommandRx_t      s_rx             = {};
 static bool             s_ble_connected  = false;
 
 static uint32_t         s_rx_ok_count      = 0U;
 static uint32_t         s_rx_err_count     = 0U;
-static uint8_t          s_last_rx_seq      = 0U;
 static uint8_t          s_telem_seq        = 0U;
 static bool             s_need_readvertise = false; // [F-03] 延迟重广播标志（由 vCommTask 消费）
 
@@ -31,6 +29,7 @@ static BLECharacteristic *s_pTelemChar   = nullptr;
 class UavServerCallbacks : public BLEServerCallbacks {
     void onConnect(BLEServer *pServer, esp_ble_gatts_cb_param_t *param) override {
         portENTER_CRITICAL(&s_cmd_mux);
+        command_rx_reset(&s_rx);
         s_ble_connected    = true;
         s_need_readvertise = false;
         portEXIT_CRITICAL(&s_cmd_mux);
@@ -48,9 +47,7 @@ class UavServerCallbacks : public BLEServerCallbacks {
         portENTER_CRITICAL(&s_cmd_mux);
         s_ble_connected       = false;
         // 物理断链瞬间强制让指令失效，触发飞控安全模块保护
-        s_latest_cmd.throttle = 0.0f;
-        s_latest_cmd.armed    = false;
-        s_has_valid_rx        = false;
+        command_rx_reset(&s_rx);
         // [F-03] 仅置位标志，严禁直接在 Bluedroid GATT 回调上下文里重启广播
         s_need_readvertise    = true;
         portEXIT_CRITICAL(&s_cmd_mux);
@@ -73,11 +70,7 @@ class UavCtrlCharCallbacks : public BLECharacteristicCallbacks {
         // [F-04] 必须在锁内取时，否则跨核读写极窄窗口下可能造成 last_ms > now_ms 下溢为 4.29e9 假失联
         portENTER_CRITICAL(&s_cmd_mux);
         uint32_t now_ms = millis();
-        if (st == PROTOCOL_OK) {
-            s_latest_cmd   = parsed_cmd;
-            s_last_rx_ms   = now_ms;
-            s_has_valid_rx = true;
-            s_last_rx_seq  = seq;
+        if (st == PROTOCOL_OK && s_ble_connected && command_rx_push(&s_rx, parsed_cmd, seq, now_ms)) {
             s_rx_ok_count++;
         } else {
             s_rx_err_count++;
@@ -131,23 +124,13 @@ void ble_comm_init(const char *device_name) {
 void ble_comm_get_command(ControlCommand_t *out_cmd, uint32_t *out_cmd_age_ms) {
     // [F-04] 必须在锁内取时，否则会下溢为 4.29e9 假失联
     portENTER_CRITICAL(&s_cmd_mux);
-    uint32_t now_ms  = millis();
-    bool     valid   = s_has_valid_rx && s_ble_connected;
-    uint32_t last_ms = s_last_rx_ms;
     if (out_cmd != nullptr) {
-        *out_cmd = s_latest_cmd;
+        uint32_t age = command_rx_read(&s_rx, out_cmd, millis());
+        if (out_cmd_age_ms != nullptr) *out_cmd_age_ms = age;
+    } else if (out_cmd_age_ms != nullptr) {
+        *out_cmd_age_ms = s_rx.valid ? (uint32_t)millis() - s_rx.last_ms : SAFETY_TIMEOUT_MS + 1U;
     }
     portEXIT_CRITICAL(&s_cmd_mux);
-
-    if (out_cmd_age_ms != nullptr) {
-        if (!valid) {
-            // 未连接或从未收到有效包时，返回一个远超 500ms 的超时值（10000ms）
-            *out_cmd_age_ms = 10000U;
-        } else {
-            uint32_t diff = (uint32_t)(now_ms - last_ms);
-            *out_cmd_age_ms = (diff >= 0x80000000U) ? 0U : diff;
-        }
-    }
 }
 
 bool ble_comm_send_telemetry(FlightState_t state,
@@ -175,7 +158,7 @@ void ble_comm_get_stats(BleCommStats_t *out_stats) {
     portENTER_CRITICAL(&s_cmd_mux);
     out_stats->rx_ok_count  = s_rx_ok_count;
     out_stats->rx_err_count = s_rx_err_count;
-    out_stats->last_seq     = s_last_rx_seq;
+    out_stats->last_seq     = s_rx.seq;
     out_stats->connected    = s_ble_connected;
     portEXIT_CRITICAL(&s_cmd_mux);
 }

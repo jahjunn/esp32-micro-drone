@@ -44,8 +44,19 @@ static int run_startup_cases(void) {
     for (unsigned i = 0; i < CTRL_GYRO_CAL_SAMPLES; ++i) {
         controller_step(&fc, zero, level, arm, 3.9f, 0, &motor);
     }
+    ControlCommand_t disarm = {0};
+    CHECK(controller_step(&fc, zero, level, arm, 3.9f, 0, &motor) == FLIGHT_STATE_LOCKED &&
+          stopped(motor), "an arm request rejected during calibration cannot start motors later");
+    controller_step(&fc, zero, level, disarm, 3.9f, 0, &motor);
     CHECK(controller_step(&fc, invalid, level, arm, 3.9f, 0, &motor) == FLIGHT_STATE_LOCKED &&
           stopped(motor), "a dropped IMU sample cannot authorize arming");
+    controller_step(&fc, zero, level, disarm, 3.9f, SAFETY_TIMEOUT_MS + 1U, &motor);
+    CHECK(controller_step(&fc, zero, level, arm, 3.9f, 0, &motor) == FLIGHT_STATE_LOCKED &&
+          stopped(motor), "stale disarm does not clear rejected arm request");
+    controller_step(&fc, zero, level, disarm, 3.9f, 0, &motor);
+    CHECK(controller_step(&fc, zero, level, arm, 0.0f, 0, &motor) == FLIGHT_STATE_LOCKED &&
+          stopped(motor), "old filtered voltage cannot authorize arming with ADC at zero");
+    controller_step(&fc, zero, level, disarm, 3.9f, 0, &motor);
     CHECK(controller_step(&fc, zero, level, arm, 3.9f, 0, &motor) == FLIGHT_STATE_ARMED,
           "valid IMU frame permits low-throttle arming");
 

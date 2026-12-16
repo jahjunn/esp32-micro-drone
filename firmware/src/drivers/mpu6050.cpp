@@ -26,8 +26,15 @@ static bool read_reg(TwoWire &bus, uint8_t addr, uint8_t reg, uint8_t *out_val) 
     if (bus.requestFrom((int)addr, 1) != 1) {
         return false;
     }
-    *out_val = (uint8_t)bus.read();
+    int value = bus.read();
+    if (value < 0) return false;
+    *out_val = (uint8_t)value;
     return true;
+}
+
+static bool configure_reg(TwoWire &bus, uint8_t addr, uint8_t reg, uint8_t value) {
+    uint8_t actual;
+    return write_reg(bus, addr, reg, value) && read_reg(bus, addr, reg, &actual) && actual == value;
 }
 
 bool mpu6050_init(TwoWire &bus, uint8_t addr) {
@@ -42,7 +49,7 @@ bool mpu6050_init(TwoWire &bus, uint8_t addr) {
         }
         delay(20);
     }
-    // 标准 MPU6050 返回 0x68（部分兼容/AD0 丝印差异芯片最低位固定或报告 0x68/0x98）
+    // 标准 MPU6050 返回 0x68，保留对报告 0x69 的模块的兼容。
     if (!probed || (who != MPU6050_WHO_AM_I_VAL && who != 0x69U)) {
         return false;
     }
@@ -54,28 +61,28 @@ bool mpu6050_init(TwoWire &bus, uint8_t addr) {
     delay(50);
 
     // 2. 唤醒并选择 PLL X-Gyro 高稳时钟源 (CLKSEL = 0x01)
-    if (!write_reg(bus, addr, MPU6050_REG_PWR_MGMT_1, 0x01U)) {
+    if (!configure_reg(bus, addr, MPU6050_REG_PWR_MGMT_1, 0x01U)) {
         return false;
     }
     delay(10);
 
     // 3. 使能硬件 DLPF_CFG = 2（Accel 94Hz / Gyro 98Hz，内部采样率 1kHz），抑制 >200Hz 混叠噪声
-    if (!write_reg(bus, addr, MPU6050_REG_CONFIG, 0x02U)) {
+    if (!configure_reg(bus, addr, MPU6050_REG_CONFIG, 0x02U)) {
         return false;
     }
 
     // 4. 采样分频 SMPLRT_DIV = 0 -> 1kHz 刷新，保证 Core1 400Hz 轮询每次均读到新鲜样本
-    if (!write_reg(bus, addr, MPU6050_REG_SMPLRT_DIV, 0x00U)) {
+    if (!configure_reg(bus, addr, MPU6050_REG_SMPLRT_DIV, 0x00U)) {
         return false;
     }
 
     // 5. 陀螺仪满量程 ±2000 deg/s (FS_SEL = 3 -> 0x18)
-    if (!write_reg(bus, addr, MPU6050_REG_GYRO_CONFIG, 0x18U)) {
+    if (!configure_reg(bus, addr, MPU6050_REG_GYRO_CONFIG, 0x18U)) {
         return false;
     }
 
     // 6. 加速度计满量程 ±8g (AFS_SEL = 2 -> 0x10)
-    if (!write_reg(bus, addr, MPU6050_REG_ACCEL_CONFIG, 0x10U)) {
+    if (!configure_reg(bus, addr, MPU6050_REG_ACCEL_CONFIG, 0x10U)) {
         return false;
     }
 
@@ -105,6 +112,13 @@ bool mpu6050_read(Vector3_t *gyro_flu, Vector3_t *accel_flu, TwoWire &bus, uint8
             return false;
         }
         raw[i] = (uint8_t)b;
+    }
+
+    // 整包含温度全 00 / FF 时，长度仍可正确，不能把总线故障当成有效样本。
+    if (raw[0] == 0U || raw[0] == 0xFFU) {
+        int i = 1;
+        while (i < kBurstLen && raw[i] == raw[0]) ++i;
+        if (i == kBurstLen) return false;
     }
 
     int16_t ax = (int16_t)((raw[0] << 8) | raw[1]);

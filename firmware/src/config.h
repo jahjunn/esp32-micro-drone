@@ -11,7 +11,7 @@
 // ==================== 1. 电机 PWM 引脚与 LEDC 参数 (Low-Side AO3400) ====================
 #define PIN_MOTOR_M1          1       // 右前 (CCW) — LEDC CH0
 #define PIN_MOTOR_M2          2       // 右后 (CW)  — LEDC CH1
-#define PIN_MOTOR_M3          3       // 左后 (CCW) — LEDC CH2
+#define PIN_MOTOR_M3          6       // 左后 (CCW) — LEDC CH2，v9 原理图 M3_PWM
 #define PIN_MOTOR_M4          4       // 左前 (CW)  — LEDC CH3
 
 #define LEDC_CH_M1            0
@@ -36,7 +36,12 @@
 #define VBAT_DIVIDER_RATIO    2.0f    // 分压比 (Rtop + Rbot) / Rbot；可按实测万用表微调（如 2.02f）
 
 // ==================== 4. 板载 WS2812 状态灯 ====================
-#define PIN_STATUS_LED        48      // ESP32-S3-DevKitC-1 板载 RGB
+#ifndef PIN_STATUS_LED
+#define PIN_STATUS_LED        48      // 初版 DevKitC-1，v1.1 在 build_flags 中指定 -DPIN_STATUS_LED=38
+#endif
+#if PIN_STATUS_LED != 48 && PIN_STATUS_LED != 38
+#error "Check DevKitC-1 onboard RGB pin (48 or 38)"
+#endif
 
 // ==================== 5. FreeRTOS 双核与调度频率 ====================
 #define UAV_CORE_COMM         0       // Core0：BLE GATT + 遥测推送 + 状态灯

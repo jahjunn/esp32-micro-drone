@@ -41,11 +41,8 @@ static inline float clampf(float v, float lo, float hi) {
 // 保均值抗饱和函数（借鉴 CF-Drone 的 Desaturation 算法）
 // 作用：当某个电机超出 [0.0, 1.0] 时，保持 4 个电机的平均总推力不变，
 //       等比例缩放各电机相对于平均值的偏差，防止大油门打杆时飞机掉高
-static inline void mixer_desaturate(MotorOutput_t *out) {
-    // 1. 算出当前 4 个电机的平均推力（并确保平均值本身在 0.0 ~ 1.0 之间）
-    float avg = clampf((out->m1 + out->m2 + out->m3 + out->m4) * 0.25f, 0.0f, 1.0f);
-
-    // 2. 找出 4 个电机里的最大值 max_v 和最小值 min_v
+static inline float mixer_desaturate(MotorOutput_t *out) {
+    // 未超限时无需计算均值、缩放和重复限幅。返回实际差动比例给积分保护。
     float max_v = out->m1;
     if (out->m2 > max_v) max_v = out->m2;
     if (out->m3 > max_v) max_v = out->m3;
@@ -55,6 +52,9 @@ static inline void mixer_desaturate(MotorOutput_t *out) {
     if (out->m2 < min_v) min_v = out->m2;
     if (out->m3 < min_v) min_v = out->m3;
     if (out->m4 < min_v) min_v = out->m4;
+    if (min_v >= 0.0f && max_v <= 1.0f) return 1.0f;
+
+    float avg = clampf((out->m1 + out->m2 + out->m3 + out->m4) * 0.25f, 0.0f, 1.0f);
 
     // 3. 计算等比例压缩系数 scale（默认 1.0 代表没超限，不需要压缩）
     float scale = 1.0f;
@@ -84,6 +84,7 @@ static inline void mixer_desaturate(MotorOutput_t *out) {
     out->m2 = clampf(out->m2, 0.0f, 1.0f);
     out->m3 = clampf(out->m3, 0.0f, 1.0f);
     out->m4 = clampf(out->m4, 0.0f, 1.0f);
+    return scale;
 }
 
 // 8520 空心杯默认怠速占空比 [0.0, 1.0]（12%）：
@@ -96,7 +97,7 @@ static inline void mixer_desaturate(MotorOutput_t *out) {
 //   - pitch    : 俯仰力矩 [norm]，> 0（需抬头）    -> 前侧电机(M1/M4)加速(+)，后侧电机(M2/M3)减速(-)
 //   - yaw      : 偏航力矩 [norm]，> 0（需顺时针右转）-> 逆时针桨(M1/M3)加速(+)，顺时针桨(M2/M4)减速(-)
 //   - out      : 四路归一化占空比输出 [0.0, 1.0]
-static inline void mixer_quad_x(float throttle, float roll, float pitch, float yaw,
+static inline float mixer_quad_x(float throttle, float roll, float pitch, float yaw,
                                 MotorOutput_t *out) {
     // 1. 先按线性混控公式算出未截断的原始分配值
     // M1 右前 (CCW)：抬头加(+pitch)、右倾减(-roll)、右转加(+yaw)
@@ -109,7 +110,7 @@ static inline void mixer_quad_x(float throttle, float roll, float pitch, float y
     out->m4 = throttle + pitch + roll - yaw;
 
     // 2. 进行保均值抗饱和处理（防止单边饱和导致掉高）
-    mixer_desaturate(out);
+    return mixer_desaturate(out);
 }
 
 // 电机怠速保底映射函数（必须在 mixer_quad_x 之后、safety_apply_motor_gate 之前调用！）

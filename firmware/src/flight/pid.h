@@ -47,7 +47,7 @@ static inline float pid_update_measurement(PID_t *pid, float setpoint, float mea
 
     // 【步骤 2：算 D 项（测量值微分：-d(measured)/dt，消除打杆突变与首拍尖峰）】
     float derivative = 0.0f;
-    if (pid->has_prev && dt > 0.0f) {
+    if (pid->kd != 0.0f && pid->has_prev && dt > 0.0f) {
         derivative = -(measured - pid->prev_measured) / dt;
     }
     float d_term = pid->kd * derivative;
@@ -80,6 +80,15 @@ static inline float pid_update_measurement(PID_t *pid, float setpoint, float mea
     }
 
     return output;
+}
+
+// 混控压缩力矩时，撤销本拍沿受限方向新增的积分。允许反向消除旧积分直到零。
+static inline void pid_limit_mixer_integral(PID_t *pid, float before, float torque) {
+    if (torque > 0.0f && pid->integral > before && pid->integral > 0.0f) {
+        pid->integral = before > 0.0f ? before : 0.0f;
+    } else if (torque < 0.0f && pid->integral < before && pid->integral < 0.0f) {
+        pid->integral = before < 0.0f ? before : 0.0f;
+    }
 }
 
 // 5. 兼容单参数误差接口（等价于 setpoint = 0, measured = -error，dt 单位 [s]）：

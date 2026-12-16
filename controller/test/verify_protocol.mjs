@@ -9,6 +9,7 @@ import {
   protocolCrc8,
   applyDeadzoneAndExpo,
   encodeControlFrame,
+  readLocalControlFrame,
   decodeTelemetryFrame,
   formatHexFrame,
 } from '../src/protocol.ts';
@@ -49,6 +50,16 @@ assert.equal(ctrlView.getInt16(6, true), 400);
 assert.equal(ctrlView.getInt16(8, true), -500);
 assert.equal(ctrlView.getInt16(10, true), 500);
 assert.equal(ctrlFrame[12], protocolCrc8(ctrlFrame, 12));
+const reduced = {
+  armed: true, kill: false, halfRate: true,
+  throttle: 0.0504, roll: -0.2601, pitch: 0.5027, yaw: -1,
+};
+const reducedFrame = encodeControlFrame(reduced, 43);
+assert.equal(reducedFrame[3], 0x05);
+assert.deepEqual(readLocalControlFrame(reducedFrame), {
+  ...reduced, throttle: 0.05, roll: -0.26, pitch: 0.503,
+}, 'Simulator must consume the same rounded axes and half-rate flag as firmware');
+assert.equal(readLocalControlFrame(encodeControlFrame({ ...reduced, armed: false }, 44)).throttle, 0);
 console.log(`[PASS] 2. 13-byte Control Frame encoded: [${formatHexFrame(ctrlFrame)}]`);
 
 // 3. 验证紧急急停 (KILL) 强制覆盖油门为 0 且清除 ARMED 位
@@ -68,6 +79,9 @@ const killView = new DataView(killFrame.buffer);
 assert.equal(killFrame[3] & 0x01, 0, 'Kill flag must clear ARMED bit');
 assert.equal(killFrame[3] & 0x02, 0x02, 'Kill flag bit1 set');
 assert.equal(killView.getUint16(4, true), 0, 'Kill flag must force throttle to 0');
+assert.deepEqual(readLocalControlFrame(killFrame), {
+  armed: false, kill: true, halfRate: false, throttle: 0, roll: 0, pitch: 0, yaw: 0,
+});
 console.log('[PASS] 3. Kill switch hardware-level override verified');
 
 // 4. 验证 19 字节上行遥测帧解码与 CRC 破坏拦截

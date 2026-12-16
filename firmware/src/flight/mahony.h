@@ -159,13 +159,16 @@ static inline void mahony_update_imu(Mahony_t *m, Vector3_t gyro, Vector3_t acce
     mahony_quat_integrate(m, gx, gy, gz, dt);
 }
 
-// 5. 将四元数翻译为人类和 PID 看得懂的欧拉角（输出为弧度制 [rad]，对齐 types.h FRD 约定）
-static inline void mahony_to_euler(const Mahony_t *m, EulerAngle_t *out) {
-    float q0 = m->q0;
-    float q1 = m->q1;
-    float q2 = m->q2;
-    float q3 = m->q3;
+// FRD 机身 +Z 在世界 +Z 上的投影 R33。每拍检查全部分量，坏四元数不能假装水平。
+static inline float mahony_tilt_cosine(const Mahony_t *m) {
+    float xy = m->q1 * m->q1 + m->q2 * m->q2;
+    float norm_sq = xy + m->q0 * m->q0 + m->q3 * m->q3;
+    if (!isfinite(norm_sq) || fabsf(norm_sq - 1.0f) > 1e-3f) return NAN;
+    return 1.0f - 2.0f * xy;
+}
 
+// 5. 将四元数翻译为人类和 PID 看得懂的欧拉角（输出为弧度制 [rad]，对齐 types.h FRD 约定）
+static inline void mahony_quat_to_euler(float q0, float q1, float q2, float q3, EulerAngle_t *out) {
     // Roll（横滚角，绕 +X 轴）
     out->roll = atan2f(2.0f * (q0 * q1 + q2 * q3),
                        1.0f - 2.0f * (q1 * q1 + q2 * q2));
@@ -177,4 +180,8 @@ static inline void mahony_to_euler(const Mahony_t *m, EulerAngle_t *out) {
     // Yaw（航向角，绕 +Z 轴）
     out->yaw = atan2f(2.0f * (q0 * q3 + q1 * q2),
                       1.0f - 2.0f * (q2 * q2 + q3 * q3));
+}
+
+static inline void mahony_to_euler(const Mahony_t *m, EulerAngle_t *out) {
+    mahony_quat_to_euler(m->q0, m->q1, m->q2, m->q3, out);
 }

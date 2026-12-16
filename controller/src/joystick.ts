@@ -2,7 +2,7 @@
  * joystick.ts —— 双虚拟摇杆（Pointer Events 多指独立追踪）+ Web Gamepad 实体手柄驱动
  *
  * 【触屏操控】：
- * - 左摇杆纵向控制油门 (0.0 ~ 1.0)，松手保持当前油门，底部启动为 0.0。
+ * - 左摇杆纵向控制油门，底部启动，松手保持。Mode 2 还支持横向偏航，松手回中。
  * - 右摇杆：
  *   - 纵向 Y：前后俯仰操作 (-1.0 ~ +1.0)，松手自动回中 0.0（上推前飞 = +1.0，在指令合成层映射为 FRD 负俯仰低头角；下拉后退 = -1.0）
  *   - 横向 X：横滚角 Roll  (-1.0 ~ +1.0)，松手自动回中 0.0（右推右倾 = +1.0，左推左倾 = -1.0）
@@ -25,7 +25,11 @@ export class VirtualStick {
   private zoneEl: HTMLElement;
   private touchEl: HTMLElement;
   private knobEl: HTMLElement;
+  private shaftEl: HTMLElement;
   private springY: boolean;
+  private horizontal = true;
+  private travelPx = 0;
+  private static readonly TRAVEL = 0.35;
 
   private activePointerId: number | null = null;
   private normX = 0.0; // -1.0 ~ +1.0
@@ -47,6 +51,7 @@ export class VirtualStick {
     this.zoneEl = zoneEl;
     this.touchEl = options.touchEl;
     this.knobEl = knobEl;
+    this.shaftEl = zoneEl.querySelector('.shaft')!;
     this.springY = options.springY;
     // 默认安全基准：回中轴从 0.0 起步；非回中油门轴从底部 +1.0 (0% 油门) 起步，杜绝误传 100% 满油门
     this.normY = this.springY ? 0.0 : 1.0;
@@ -58,6 +63,18 @@ export class VirtualStick {
 
   public getX(): number {
     return this.normX;
+  }
+
+  public setHorizontalEnabled(enabled: boolean): void {
+    this.horizontal = enabled;
+    this.renderKnob();
+  }
+
+  // 实体手柄的偏航和油门共用左杆指示，独立油门布局只在读数区显示偏航。
+  public setYaw(x: number): void {
+    if (this.springY || this.isDragging()) return;
+    this.normX = Number.isFinite(x) ? Math.max(-1, Math.min(1, x)) : 0;
+    this.renderKnob();
   }
 
   /**
@@ -123,15 +140,19 @@ export class VirtualStick {
     const el = this.touchEl;
 
     el.addEventListener('pointerdown', (e: PointerEvent) => {
-      if (this.activePointerId !== null) return;
+      if (this.activePointerId !== null || e.button !== 0) return;
+      this.travelPx = this.zoneEl.getBoundingClientRect().width * VirtualStick.TRAVEL;
+      if (this.travelPx <= 0) return;
       e.preventDefault();
       this.activePointerId = e.pointerId;
       el.setPointerCapture(e.pointerId);
+      this.releaseGamepadInput();
       this.zoneEl.classList.add('active');
       // 落指即定原点：此刻不改变任何指令值
       this.startPx = e.clientX;
       this.startPy = e.clientY;
       this.startNormY = this.springY ? 0.0 : this.normY;
+      this.onChange();
     });
 
     el.addEventListener('pointermove', (e: PointerEvent) => {
@@ -153,32 +174,41 @@ export class VirtualStick {
     el.addEventListener('contextmenu', (e: Event) => e.preventDefault());
   }
 
-  private updateFromPointer(e: PointerEvent): void {
-    const rect = this.zoneEl.getBoundingClientRect();
-    // 手柄中心行程为面板直径的 35%，指令与视觉使用相同的行程。
-    const maxRadius = Math.min(rect.width, rect.height) * 0.35;
-    if (maxRadius <= 1e-3) {
-      return;
-    }
+  private releaseGamepadInput(): void {
+    this.normX = 0;
+    if (this.springY) this.normY = 0;
+    this.renderKnob();
+  }
 
+  private updateFromPointer(e: PointerEvent): void {
     const next = applyStickDelta(
       0.0,
       this.startNormY,
-      this.springY ? e.clientX - this.startPx : 0.0,
+      this.horizontal ? e.clientX - this.startPx : 0.0,
       e.clientY - this.startPy,
-      maxRadius,
-      this.springY // 右杆圆形限幅，左杆只读纵向位移
+      this.travelPx,
+      this.springY // 左杆两轴独立限幅，横拨偏航绝不能抬高油门
     );
     this.normX = next.x;
     this.normY = next.y;
+    // 顶到机械止挡后立即允许反向收油，不必先走完越界距离。
+    if (!this.springY && next.y === -1) {
+      this.startPy = e.clientY;
+      this.startNormY = next.y;
+    }
 
     this.renderKnob();
     this.onChange();
   }
 
   private renderKnob(): void {
-    this.knobEl.style.left = `${50 + this.normX * 35}%`;
-    this.knobEl.style.top = `${50 + this.normY * 35}%`;
+    const x = this.horizontal ? this.normX : 0;
+    const y = this.normY;
+    const travel = VirtualStick.TRAVEL * 100;
+    this.knobEl.style.left = `${50 + x * travel}%`;
+    this.knobEl.style.top = `${50 + y * travel}%`;
+    this.shaftEl.style.height = `${Math.hypot(x, y) * travel}%`;
+    this.shaftEl.style.transform = `rotate(${Math.atan2(-x, y)}rad)`;
   }
 }
 

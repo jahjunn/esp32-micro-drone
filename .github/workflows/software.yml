@@ -15,16 +15,8 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: controller/package-lock.json
-      - name: C unit tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p firmware/test/output
-          for source in firmware/test/test_*.c; do
-            binary="firmware/test/output/$(basename "$source" .c)"
-            gcc -O2 -std=c11 -Wall -Wextra -Werror=return-type "$source" -lm -o "$binary"
-            "$binary"
-          done
+      - name: Flight logic, host drivers and BLE replay
+        run: node firmware/test/verify.mjs
       - name: Ground station tests and build
         working-directory: controller
         run: |

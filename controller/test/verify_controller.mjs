@@ -152,6 +152,9 @@ let res = sim.step(buildControlInput(
 ));
 assert.equal(res.state, FlightState.LOCKED);
 assert.deepEqual(res.motors, [0, 0, 0, 0]);
+const idleRequest = { ...fwdInput, throttle: 0 };
+assert.equal(sim.step(idleRequest).state, FlightState.LOCKED, 'Lowering throttle cannot revive a denied request');
+assert.equal(sim.step({ ...idleRequest, armed: false }).state, FlightState.LOCKED);
 
 // 低油门正常解锁进入 12% 均匀地面怠速
 res = sim.step(buildControlInput(
@@ -278,6 +281,8 @@ const armAtIdle = { ...flyInput, throttle: 0 };
 const disarm = { ...armAtIdle, armed: false };
 const staleAge = SAFETY_TIMEOUT_MS + 1;
 assert.equal(linkSim.step(armAtIdle, false, staleAge).state, FlightState.LOCKED);
+assert.equal(linkSim.step(armAtIdle).state, FlightState.LOCKED, 'Stale request requires a fresh disarm');
+assert.equal(linkSim.step(disarm).state, FlightState.LOCKED);
 assert.equal(linkSim.step(armAtIdle, false, SAFETY_TIMEOUT_MS).state, FlightState.ARMED);
 const linkFault = linkSim.step(disarm, false, staleAge);
 assert.equal(linkFault.state, FlightState.FAILSAFE, 'Stale disarm snapshot causes link-loss failsafe while armed');

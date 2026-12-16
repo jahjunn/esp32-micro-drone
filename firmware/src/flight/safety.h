@@ -55,14 +55,14 @@ static inline void safety_init(Safety_t *s) {
 
 // 4. 安全状态机核心更新函数（每拍调用）
 //   - cmd        : 遥控指令（throttle [0.0, 1.0], roll/pitch_target [rad], yaw_rate_target [rad/s]）
-//   - attitude   : 当前机体欧拉角（FRD [rad]）
+//   - cos_tilt   : 当前机体 +Z 与世界 +Z 夹角余弦，非法姿态传 NAN
 //   - vbat       : 滤波后电池电压 [V]
 //   - cmd_age_ms : 最近一帧有效遥控包的包龄 [ms]
-static inline FlightState_t safety_update(Safety_t *s,
-                                          ControlCommand_t *cmd,
-                                          EulerAngle_t attitude,
-                                          float vbat,
-                                          uint32_t cmd_age_ms) {
+static inline FlightState_t safety_update_tilt(Safety_t *s,
+                                               ControlCommand_t *cmd,
+                                               float cos_tilt,
+                                               float vbat,
+                                               uint32_t cmd_age_ms) {
     // A fresh disarm acknowledges a fault. The BLE disconnect snapshot is stale
     // and must not be interpreted as a pilot reset.
     bool comm_lost = cmd_age_ms > SAFETY_TIMEOUT_MS;
@@ -97,8 +97,7 @@ static inline FlightState_t safety_update(Safety_t *s,
 
     // 检查是否触发倾角警戒/滞回退出/倒扣或超过 500ms 失联：
     // 采用三维重力投影 cos(roll)*cos(pitch) 计算真实空间倾角，消除 pitch 在 ±90° 万向锁折返导致的 >110° 漏检，并防 NaN 绕过
-    bool  attitude_valid = isfinite(attitude.roll) && isfinite(attitude.pitch);
-    float cos_tilt       = attitude_valid ? (cosf(attitude.roll) * cosf(attitude.pitch)) : -1.0f;
+    bool  attitude_valid = isfinite(cos_tilt);
     bool  tilt_enter     = !attitude_valid || (cos_tilt <  cosf(SAFETY_MAX_TILT_RAD));
     bool  tilt_clear     =  attitude_valid && (cos_tilt >= cosf(SAFETY_TILT_RECOVER_OK_RAD));
     bool  tilt_extreme   = !attitude_valid || (cos_tilt <  cosf(SAFETY_EXTREME_TILT_RAD));
@@ -176,6 +175,15 @@ static inline FlightState_t safety_update(Safety_t *s,
     }
 
     return s->state;
+}
+
+// 欧拉角调用者保留原接口。机载控制环直接使用当前四元数投影。
+static inline FlightState_t safety_update(Safety_t *s, ControlCommand_t *cmd,
+                                          EulerAngle_t attitude, float vbat,
+                                          uint32_t cmd_age_ms) {
+    float tilt = isfinite(attitude.roll) && isfinite(attitude.pitch)
+        ? cosf(attitude.roll) * cosf(attitude.pitch) : NAN;
+    return safety_update_tilt(s, cmd, tilt, vbat, cmd_age_ms);
 }
 
 // 5. 电机输出最终总闸门（在 mixer_quad_x 算出四路电机值之后调用！兼做 NaN 硬件写入防火墙）

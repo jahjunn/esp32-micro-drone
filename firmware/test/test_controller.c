@@ -62,6 +62,10 @@ int main(void) {
           fabsf(fc.gyro_bias.y - biased_gyro.y) < 1e-5f,
           "1c. 200 ticks with 0.10 rad/s noise complete calibration accurately");
 
+    CHECK(controller_step(&fc, biased_gyro, flat_accel, cmd_arm, 3.90f, 10U, &motors) == FLIGHT_STATE_LOCKED,
+          "1d. Calibration completion cannot act on an earlier denied arm request");
+    controller_step(&fc, biased_gyro, flat_accel, (ControlCommand_t){0}, 3.90f, 10U, &motors);
+
     // 2. 测试地面怠速静默机制：刚解锁且油门为 0 时，哪怕桌面歪了 5 度，四路电机也严格保持 0.12 不乱加速
     Vector3_t table_tilt_accel = {0.0f, sinf(DEG2RAD(5.0f)), cosf(DEG2RAD(5.0f))};
     st = controller_step(&fc, biased_gyro, table_tilt_accel, cmd_arm, 3.90f, 10U, &motors);
@@ -298,6 +302,24 @@ int main(void) {
         CHECK(st == FLIGHT_STATE_ARMED && fabsf(motors.m1 - MOTOR_IDLE_DEFAULT) < 1e-6f,
               "12e. Healthy IMU permits rearming after explicit disarm");
     }
+
+    // I2C 超时把每拍拉长到 5 ms 时，不能继续等到第 40 拍。
+    controller_init(&fc);
+    controller_set_gyro_bias(&fc, zero_gyro);
+    controller_step(&fc, zero_gyro, flat_accel, cmd_arm, 3.9f, 0, &motors);
+    Vector3_t turning = {0.6f, 0, 0};
+    for (int i = 0; i < 30; ++i)
+        controller_step(&fc, turning, flat_accel, cmd_hover, 3.9f, 0, &motors);
+    float last_rate = fc.gyro_lpf[0].y1;
+    float last_integral = fc.rate_roll_pid.integral;
+    for (int i = 1; i < 20; ++i)
+        st = controller_step_dt(&fc, nan_vec, nan_vec, cmd_hover, 3.9f, 0, 0.005f, &motors);
+    CHECK(st == FLIGHT_STATE_ARMED && fc.gyro_lpf[0].y1 == last_rate &&
+          fc.rate_roll_pid.integral == last_integral,
+          "12f. Missing gyro cannot feed synthetic braking into PID or accumulate integral");
+    st = controller_step_dt(&fc, nan_vec, nan_vec, cmd_hover, 3.9f, 0, 0.005f, &motors);
+    CHECK(st == FLIGHT_STATE_FAILSAFE && motors.m1 == 0 && motors.m2 == 0 &&
+          motors.m3 == 0 && motors.m4 == 0, "12g. Slow bus fails at 100 ms before 40 invalid samples");
 
     // 13. 校准必须由连续有效帧构成，坏帧不可拼接两段采样。
     controller_init(&fc);
