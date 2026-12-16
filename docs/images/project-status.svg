@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="292" height="24" viewBox="0 0 292 24" role="img" aria-labelledby="title">
+  <title id="title">ESP32-S3 · PlatformIO · 待台架验证</title>
+  <rect width="88" height="24" rx="5" fill="#123c51"/>
+  <rect x="94" width="94" height="24" rx="5" fill="#096068"/>
+  <rect x="194" width="98" height="24" rx="5" fill="#ffcf7b"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" text-anchor="middle" fill="white">
+    <text x="44" y="17">ESP32-S3</text>
+    <text x="141" y="17">PlatformIO</text>
+    <text x="243" y="17" fill="#061423">待台架验证</text>
+  </g>
+</svg>

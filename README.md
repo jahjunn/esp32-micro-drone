@@ -1,15 +1,69 @@
-# 轻量无人机（ESP32 + 有刷 8520）
+![ESP32 Micro Drone · v9 PCB 机架俯视图](docs/images/banner.svg)
 
-一个自制的微型四轴飞控学习项目：**板即机架**（嘉立创异形 PCB 当机架），
-**ESP32-S3** 主控，**MPU6050 + QMC5883P**，**8520 空心杯**，**BLE 蓝牙低延迟手机/手柄控制**。
+# ESP32 Micro Drone · 轻量四轴无人机
 
-> 目标：**能姿态自稳、航向锁定、手动飞行、短时小范围悬停**（允许漂移）。
-> 不追求高精度定点/定高，先把"能大致飞"跑通。
+**简体中文** · [English](README_EN.md)
 
-**当前阶段为无桨台架联调前的软件验证。** v9 固件的 M3 已从 GPIO3 改为 GPIO6。
-使用旧接线或不同开发板前，请先看[软硬件对接表与验收记录](docs/BENCH.md)。尚无实飞数据。
+[![ESP32-S3 · PlatformIO · 待台架验证](docs/images/project-status.svg)](#验证进度)
+
+一个学生团队自制的微型四轴飞控项目。用异形 PCB 兼作机架，以 ESP32-S3 运行双核飞控，驱动四颗 8520 空心杯电机。手机触屏和实体手柄通过地面站发送 BLE 控制指令。
+
+[离线体验与构建](#快速开始) · [系统架构图](#软件架构) · [地面站说明](controller/README.md) · [软硬件对接与验收](docs/BENCH.md)
+
+## 验证进度
+
+| 已验证 | 待验证 |
+| --- | --- |
+| 飞控桌面单测、合成闭环仿真、BLE 协议回放、两种 ESP32-S3 配置的固件编译 | 无桨台架联调、实机调参和首次飞行 |
+
+## 地面站预览
+
+地面站支持横竖屏双摇杆、实体手柄和离线仿真。下图展示操控界面与仿真设置。
+
+| 主操控界面 | 设置与仿真 |
+| :---: | :---: |
+| ![地面站主界面，含人工地平仪、电压显示和双摇杆](docs/images/controller-cockpit.jpg) | ![地面站设置面板，含布局、舵量和仿真选项](docs/images/controller-dialog.jpg) |
+
+## 快速开始
+
+### 体验地面站
+
+在仓库根目录用 Node.js 24 运行以下命令。离线体验无需开发板，也无需安装 npm 依赖。
+
+```sh
+node controller/dev_server.mjs
+```
+
+在电脑上打开 [http://localhost:5173](http://localhost:5173)。页面默认进入离线仿真，右上角齿轮可打开设置，体验低压、倾角和断流保护。
+
+手机通过局域网 HTTP 可体验界面和仿真。实机 BLE 的连接方法见[地面站说明](controller/README.md)。当前 BLE 控制特征未配置操作者身份认证，仅限受控环境联调。
+
+### 运行软件测试
+
+从仓库根目录运行。飞控桌面回归使用 Node.js 24、GCC 和 G++，无需开发板。
+
+```sh
+node firmware/test/verify.mjs
+npm --prefix controller ci
+npm --prefix controller test
+npm --prefix controller run build
+```
+
+首条命令自动执行 C 单测、18 组合成闭环场景、两种安装方向的驱动模拟与地面站双向协议回放。附加 `--debug` 可关闭编译优化复核。
+
+### 编译固件
+
+使用 PlatformIO Core 6.2.0，从仓库根目录编译两种开发板的固件。
+
+```sh
+pio run -d firmware -e esp32-s3-devkitc-1 -e esp32-s3-devkitc-1-n8
+```
+
+省略 `-e` 时默认构建 N16R8。实物为 N8 时请按[对接表](docs/BENCH.md)选择带 `-n8` 的环境。
 
 ## 能力边界
+
+本期目标是实现姿态自稳、航向锁定、手动飞行和允许漂移的短时悬停。
 
 | 能力 | 是否支持 |
 |------|----------|
@@ -22,9 +76,12 @@
 
 ## 硬件方案
 
+v9 的 M3 使用 GPIO6。按[12 月 13 日定稿说明](docs/HARDWARE_PIN_AND_FIRMWARE_CHANGES.md)，GY-521 默认 +X 朝右、+Y 朝前。旧版 +X 朝前的安装需配置 0°。
+使用旧接线或不同开发板前，请查看[软硬件对接表与验收记录](docs/BENCH.md)。
+
 | 部件 | 选型 |
 |------|------|
-| 主控 | ESP32-S3-N16R8 开发板（双核 240MHz，16MB/8MB，USB-C） |
+| 主控 | ESP32-S3 DevKitC-1（定稿 U32 选型 N8，另支持 N16R8） |
 | 姿态传感器 | MPU6050 GY-521（I²C） |
 | 磁力计 | QMC5883P（I²C 0x2C） |
 | 电机 | 8520 空心杯 ×4（1S） |
@@ -38,6 +95,31 @@
 
 ## 软件架构
 
+实机连接时，地面站通过 BLE 写入控制帧，飞控通过 BLE 通知回传遥测。离线仿真时，地面站把控制帧交给本地模拟器处理。
+
+```mermaid
+flowchart TB
+    GS["地面站<br/>触屏摇杆 / 实体手柄"]
+    subgraph FC["ESP32-S3 双核飞控"]
+        BLE["BLE GATT 服务"]
+        IMU["MPU6050 采样与坐标转换"] --> AHRS["低通滤波与 Mahony 解算"]
+        AHRS --> CTRL["Core 1 · 400 Hz 控制循环<br/>安全状态机与串级 PID"]
+        VBAT["电池电压采样"] --> CTRL
+        BLE -->|最新指令及接收时间差| CTRL
+        CTRL -->|飞行闭环| MIX["Quad-X 混控与怠速映射"]
+        MIX --> PWM["LEDC 四路 PWM"]
+        CTRL -->|地面怠速或停机| PWM
+        CTRL -.->|遥测快照| MON["Core 0<br/>遥测与控制循环监测"]
+        MON -.->|打包遥测| BLE
+        MON -->|控制循环停摆时停机| PWM
+    end
+    GS -->|13 B 控制帧| BLE
+    BLE -.->|19 B 遥测帧| GS
+    PWM --> MOS["四路 MOS 驱动"] --> MOT["四颗 8520 电机"]
+```
+
+图中虚线表示遥测回传。电机遥测值来自飞控输出指令，实际转速还需测量。实现细节见[地面站通信](controller/src/ble_adapter.ts)、[双核任务](firmware/src/main.cpp)和[飞控算法](firmware/src/flight/controller.h)。
+
 - **ESP32-S3 + Arduino/ESP-IDF + FreeRTOS（双核）**
   - Core1：400Hz 实时控制（读 IMU → LPF → Mahony → 串级 PID → Quad-X → PWM）
   - Core0：BLE GATT 50Hz 控制下行 / 10–20Hz 遥测上行（`portMUX` 跨核零积压同步）、安全监控、状态灯
@@ -45,14 +127,6 @@
 - **算法**：二阶巴特沃斯 LPF（陀螺80Hz / 加计40Hz）+ Mahony 四元数 + 串级 PID + 保均值抗饱和 Quad-X 混控
 - **输出**：LEDC 4× PWM，20kHz / 10bit
 - **安全**：失联超过 500 ms、倾角分级保护、3.5 V 低压告警、3.3 V 以下锁存回平和限油门。无高度反馈，无法保证下降速度。地面站急停依赖 BLE，GPIO10 开关未接入固件。
-
-## 移动端触屏地面站界面
-
-支持横竖屏的双拇指 Web 地面站（支持 Android Chrome/Edge 浏览器、实体手柄接入与安全状态/混控离线仿真）：
-
-| 主操控界面（人工地平仪 / 实时电压 / 双拇指摇杆） | 设置与仿真测试弹窗（原生 `<dialog>` / 布局与舵量切换） |
-|:---:|:---:|
-| ![地面站主界面](docs/images/controller-cockpit.jpg) | ![设置与仿真面板](docs/images/controller-dialog.jpg) |
 
 ## 目录结构
 
@@ -67,7 +141,7 @@
 │   └── reviews/           # 按日期归档的完整评审报告
 ├── hardware/              # 板框 DXF 与生成脚本，当前以 v9 为准
 ├── firmware/              # 机载固件（ESP32-S3 双核飞控、外设驱动、BLE 通信与 C 桌面测试）
-│   ├── platformio.ini     # N16R8 编译与分区配置（锁定 espressif32@6.9.0）
+│   ├── platformio.ini     # N16R8、N8 编译与分区配置（锁定 espressif32@6.9.0）
 │   ├── src/
 │   │   ├── config.h       # 全板引脚、20kHz LEDC PWM、400kHz I²C 与采样周期配置
 │   │   ├── main.cpp       # FreeRTOS 双核主入口（Core1 400Hz esp_timer 控制 + Core0 20Hz BLE/LED）
@@ -78,26 +152,9 @@
 └── controller/            # 移动端触屏地面站（Mode 2 双杆 / 独立油门 + Gamepad + Web Bluetooth + 离线仿真）
 ```
 
-## 快速开始
-
-从仓库根目录运行。桌面回归使用 Node.js 24、GCC 和 G++，无需开发板。固件构建使用 PlatformIO Core 6.2.0。
-
-```sh
-node firmware/test/verify.mjs
-npm --prefix controller ci
-npm --prefix controller test
-npm --prefix controller run build
-pio run -d firmware
-```
-
-首条命令自动执行 C 单测、18 组合成闭环场景、C++ 驱动模拟与地面站双向协议回放。附加 `--debug` 可关闭编译优化复核。最后一条只编译，不烧录。
-
-只体验离线仿真可运行 `node controller/dev_server.mjs`，按终端提示在浏览器中打开。手机局域网 HTTP 仅用于界面和仿真，真实 BLE 连接见[地面站说明](controller/README.md)。
-当前 BLE 控制特征未配置操作者身份认证，仅限受控环境联调。
-
 ## 在线仿真（Wokwi）
 
-不想等硬件到货也能先验证飞控软件链路：用 Wokwi 在浏览器里跑 ESP32-S3 固件 + MPU6050，观察姿态解算与四路电机混控。
+Wokwi 的旧版独立示例使用互补滤波和 LED 演示混控。当前仓库的 Mahony、串级 PID、BLE 和停机保护可通过[软件测试](#运行软件测试)检查。
 
 - **在线工程（可直接打开运行）**：<https://wokwi.com/projects/483199611888096257>
 - **仿真原理与操作说明**：[docs/WOKWI_SIMULATION.md](docs/WOKWI_SIMULATION.md)

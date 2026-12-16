@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="342" height="24" viewBox="0 0 342 24" role="img" aria-labelledby="title">
+  <title id="title">ESP32-S3 · PlatformIO · Bench tests pending</title>
+  <rect width="88" height="24" rx="5" fill="#123c51"/>
+  <rect x="94" width="94" height="24" rx="5" fill="#096068"/>
+  <rect x="194" width="148" height="24" rx="5" fill="#ffcf7b"/>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="13" font-weight="bold" text-anchor="middle" fill="white">
+    <text x="44" y="17">ESP32-S3</text>
+    <text x="141" y="17">PlatformIO</text>
+    <text x="268" y="17" fill="#061423">Bench tests pending</text>
+  </g>
+</svg>
