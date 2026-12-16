@@ -7,7 +7,9 @@
 [![ESP32-S3 · PlatformIO · Bench tests pending](docs/images/project-status-en.svg)](#validation-status)
 [![Software tests and firmware builds on main](https://github.com/jahjunn/esp32-micro-drone/actions/workflows/software.yml/badge.svg?branch=main)](https://github.com/jahjunn/esp32-micro-drone/actions/workflows/software.yml?query=branch%3Amain)
 
-We're a student team building a micro quadcopter around a custom PCB that doubles as the airframe. A dual-core ESP32-S3 runs the flight controller and drives four 8520 brushed coreless motors. The ground station sends commands over Bluetooth Low Energy (BLE) from a phone touchscreen or a gamepad.
+We're a student team working on a **non-commercial learning project**. We're reproducing parts of [CF-Drone](#references-and-acknowledgments)'s flight control design to learn how to integrate control algorithms, onboard hardware and a ground station. We use AI to help analyze and write code.
+
+Our micro quadcopter uses a custom PCB as its airframe. A dual-core ESP32-S3 runs the flight controller and drives four 8520 brushed coreless motors. The ground station sends commands over Bluetooth Low Energy (BLE) from a phone touchscreen or a gamepad.
 
 [Quick start](#quick-start) · [System diagram](#software-architecture) · [Ground station guide](controller/README.md) · [Hardware integration and bench tests](docs/BENCH.md)
 
@@ -175,3 +177,11 @@ Run the [software tests](#run-software-tests) to check the current Mahony estima
 | P7–P9 | Work has yet to begin. |
 
 See the [work plan](docs/WORKPLAN.md) and [review log](docs/ERRATA.md).
+
+## References and acknowledgments
+
+We thank the authors and contributors of [CF-Drone](https://github.com/songge8/CF-Drone) for sharing their source code. It helped us understand how a quadcopter mixer handles motor outputs that reach their upper or lower limits.
+
+When developing the [firmware's mixer desaturation function](firmware/src/flight/mixer.h#L41), we supplied the relevant CF-Drone source code to an AI tool for analysis and rewriting, then adapted the result to our mixer. The [offline ground station simulator](controller/src/flight_logic.ts#L303) follows our firmware's mixing logic so we can compare the two implementations on a computer.
+
+See the [CF-Drone license](https://github.com/songge8/CF-Drone/blob/83ebe613ae0f893162de7545257fb6330693d8c0/LICENSE) for the upstream project's terms.

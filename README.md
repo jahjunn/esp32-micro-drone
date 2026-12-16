@@ -7,7 +7,9 @@
 [![ESP32-S3 · PlatformIO · 待台架验证](docs/images/project-status.svg)](#验证进度)
 [![主分支软件测试与固件构建](https://github.com/jahjunn/esp32-micro-drone/actions/workflows/software.yml/badge.svg?branch=main)](https://github.com/jahjunn/esp32-micro-drone/actions/workflows/software.yml?query=branch%3Amain)
 
-一个学生团队自制的微型四轴飞控项目。用异形 PCB 兼作机架，以 ESP32-S3 运行双核飞控，驱动四颗 8520 空心杯电机。手机触屏和实体手柄通过地面站发送 BLE 控制指令。
+这是一个由学生团队开展的**非商业复现与学习项目**。我们参考 [CF-Drone](#参考项目与致谢) 的部分飞控设计，结合 AI 辅助分析和编程，学习如何把飞控算法、机载硬件和地面站整合到一架微型四轴无人机上。
+
+异形 PCB 兼作机架，双核 ESP32-S3 运行飞控程序，驱动四颗 8520 空心杯电机。地面站通过 BLE 发送来自手机触屏或实体手柄的控制指令。
 
 [离线体验与构建](#快速开始) · [系统架构图](#软件架构) · [地面站说明](controller/README.md) · [软硬件对接与验收](docs/BENCH.md)
 
@@ -188,3 +190,11 @@ Wokwi 的旧版独立示例使用互补滤波和 LED 演示混控。当前仓库
 | P7–P9 | ⬜ 未开始 |
 
 详见 `docs/WORKPLAN.md` 与 `docs/ERRATA.md`。
+
+## 参考项目与致谢
+
+感谢 [CF-Drone](https://github.com/songge8/CF-Drone) 的作者和贡献者公开飞控源码，让我们能够学习四路电机输出达到上限或下限时的处理方法。
+
+开发[固件混控抗饱和函数](firmware/src/flight/mixer.h#L41)时，我们将 CF-Drone 的相关源码提供给 AI 辅助分析和改写，并结合本项目的混控需求进行适配。[地面站离线模拟器](controller/src/flight_logic.ts#L303)按本项目固件的混控逻辑实现，便于在电脑上对照验证。
+
+上游项目的许可条款见 [CF-Drone LICENSE](https://github.com/songge8/CF-Drone/blob/83ebe613ae0f893162de7545257fb6330693d8c0/LICENSE)。
