@@ -2,7 +2,7 @@
 
 > **在线仿真工程**：<https://wokwi.com/projects/483199611888096257>
 >
-> 基于 `jahjunn/esp32-micro-drone` 固件与 `ProPrj_飞控_2026-12-12.epro2` 原理图整理。
+> 基于 `jahjunn/esp32-micro-drone` 固件与 [2026-12-12 归档工程](../hardware/archive/2026-12-12/ProPrj_飞控_2026-12-12.epro2)的原理图整理。
 > 仿真已跑通：ESP32-S3 固件真实运行，MPU6050 数据可读，串口持续输出遥测。
 
 本工程仿真的是飞控的**软件逻辑**——把无人机的"大脑"跑起来，验证它能否正确读取 MPU6050、算出姿态角、输出四路电机控制量。它**不是**电路级仿真（电源、MOS 开关、续流二极管那部分属于嘉立创 NGspice / LTspice 的范畴，见 `docs/嘉立创飞控仿真方案.md`）。
@@ -186,4 +186,4 @@ wokwi_flight_controller/
 
 ---
 
-*整理：小舵 for 杜睿 · 2026-12-12 · 基于 jahjunn/esp32-micro-drone 项目与 ProPrj_飞控_2026-12-12.epro2 原理图*
+*整理：小舵 for 杜睿 · 2026-12-12 · 基于 jahjunn/esp32-micro-drone 项目与[归档原理图](../hardware/archive/2026-12-12/ProPrj_飞控_2026-12-12.epro2)*

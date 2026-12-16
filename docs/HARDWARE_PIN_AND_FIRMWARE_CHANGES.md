@@ -1,7 +1,6 @@
 # 2026-12-13 飞控硬件定稿说明与固件引脚修改清单
 
-> **对应定稿工程**：[`ProPrj_飞控_2026-12-13.epro2`](../ProPrj_飞控_2026-12-13.epro2)（内含完整原理图与 PCB）  
-> **对应 BOM 清单**：[`BOM_Board1_Schematic1_2026-12-13.xlsx`](../BOM_Board1_Schematic1_2026-12-13.xlsx)
+> [定稿工程（原理图与 PCB）](../hardware/current/ProPrj_飞控_2026-12-13.epro2) · [配套 BOM 清单](../hardware/current/BOM_Board1_Schematic1_2026-12-13.xlsx)
 
 ---
 

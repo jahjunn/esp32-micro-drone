@@ -77,6 +77,8 @@ pio run -d firmware -e esp32-s3-devkitc-1 -e esp32-s3-devkitc-1-n8
 
 ## 硬件方案
 
+[嘉立创工程](hardware/current/ProPrj_飞控_2026-12-13.epro2) · [板载 BOM（XLSX）](hardware/current/BOM_Board1_Schematic1_2026-12-13.xlsx) · [硬件索引与历史版本](hardware/README.md)
+
 v9 的 M3 使用 GPIO6。按[12 月 13 日定稿说明](docs/HARDWARE_PIN_AND_FIRMWARE_CHANGES.md)，GY-521 默认 +X 朝右、+Y 朝前。旧版 +X 朝前的安装需配置 0°。
 使用旧接线或不同开发板前，请查看[软硬件对接表与验收记录](docs/BENCH.md)。
 
@@ -140,7 +142,9 @@ flowchart TB
 │   ├── ERRATA.md          # 代码审查纠错与验收台账
 │   ├── WOKWI_SIMULATION.md # Wokwi 飞控仿真说明（在线工程 + 原理解析）
 │   └── reviews/           # 按日期归档的完整评审报告
-├── hardware/              # 板框 DXF 与生成脚本，当前以 v9 为准
+├── hardware/              # 硬件索引、v9 板框 DXF 与生成脚本
+│   ├── current/           # 当前嘉立创工程与配套 XLSX
+│   └── archive/           # 旧版工程与历史物料表
 ├── firmware/              # 机载固件（ESP32-S3 双核飞控、外设驱动、BLE 通信与 C 桌面测试）
 │   ├── platformio.ini     # N16R8、N8 编译与分区配置（锁定 espressif32@6.9.0）
 │   ├── src/

@@ -1,5 +1,7 @@
 # BOM 清单 —— ESP32 + 有刷 8520 方案
 
+板载元件的位号、数量和封装请查看[当前工程导出的 XLSX](../hardware/current/BOM_Board1_Schematic1_2026-12-13.xlsx)。整机采购预算见下表。
+
 > 此表保留 N16R8 方案的采购估算。12 月 13 日定稿 U32 为 N8，参见[硬件定稿说明](HARDWARE_PIN_AND_FIRMWARE_CHANGES.md)和[编译对照表](BENCH.md)。
 >
 > 目标：**ESP32-S3-N16R8 + MPU6050 + QMC5883P + 8520 空心杯**，BLE 低延迟手机/手柄控制；

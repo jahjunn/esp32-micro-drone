@@ -79,6 +79,8 @@ Our goals for this iteration are attitude stabilization, heading hold, manual fl
 
 ## Hardware
 
+[EasyEDA Pro project](hardware/current/ProPrj_飞控_2026-12-13.epro2) · [Board BOM (XLSX)](hardware/current/BOM_Board1_Schematic1_2026-12-13.xlsx) · [Hardware index and revision notes](hardware/README.md)
+
 On v9, M3 uses GPIO6. The default GY-521 orientation places +X to the right and +Y forward. For older assemblies with +X forward, set `MPU6050_MOUNT_CW_DEG` to `0`. Check the wiring and board variant against the [December 13 design notes](docs/HARDWARE_PIN_AND_FIRMWARE_CHANGES.md) and [bench checklist](docs/BENCH.md).
 
 | Component | Specification |
@@ -135,7 +137,7 @@ Dashed arrows trace the telemetry path. Motor percentages report commanded outpu
 | Path | Contents |
 | --- | --- |
 | [docs/](docs/) | [Architecture](docs/ARCHITECTURE.md), [work plan](docs/WORKPLAN.md), [parts list](docs/BOM.md), [errata](docs/ERRATA.md) and review records |
-| [hardware/](hardware/) | DXF outlines and generation scripts for the PCB airframe. The current revision is v9. |
+| [hardware/](hardware/) | The [current design](hardware/current/) includes the schematic, PCB and matching BOM. [Archived files](hardware/archive/) include the earlier project and a legacy parts list. The v9 DXF and generation script live in the hardware directory. |
 | [firmware/platformio.ini](firmware/platformio.ini) | N8 and N16R8 environments and partitions, pinned to `espressif32@6.9.0` |
 | [firmware/src/config.h](firmware/src/config.h) | Pin assignments, PWM settings, 400 kHz I²C and sampling intervals |
 | [firmware/src/main.cpp](firmware/src/main.cpp) | FreeRTOS task setup and scheduling |
