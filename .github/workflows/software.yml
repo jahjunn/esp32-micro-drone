@@ -26,6 +26,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check PCB, BOM and firmware interfaces
+        run: |
+          python -m pip install openpyxl==3.1.5
+          python hardware/check_interfaces.py
+          python hardware/test_interfaces.py -v
       - name: ESP32-S3 firmware build
         run: |
           python -m pip install platformio==6.2.0
