@@ -1,0 +1,11 @@
+# SYNTHETIC parser example only. No hardware measurements.
+================ Lightweight UAV Boot (ESP32-S3-N16R8) ================
+[BOARD] v9 M1..4=1,2,6,4 SDA=8 SCL=9 IMU=0x68 VBAT=5 ratio=2.000 RGB=38 IMU_CW=90
+[INIT] MPU6050 OK (DLPF=94Hz, Gyro=+-2000dps, Accel=+-8g)
+[INIT] BLE GATT advertising as "UAV-ESP32S3"
+[INIT] Dual-core FreeRTOS tasks & 400Hz timer started.
+[CAL] Gyro calibration OK! Bias FRD (rad/s): X=0.0002 Y=-0.0003 Z=0.0001
+[TIMING] samples=780 period_last_us=2501 period_max_us=2600 exec_max_us=900 backlog_ticks=0 wait_timeouts=0 overruns=0 imu_errors=0 adc_max_us=100 imu_max_us=655 control_max_us=140 output_max_us=50 dt_clamps=0 window=1 uptime_ms=2510 ble=0 rx_ok=0
+[STAT] st=0 cal=0 vbat=3.96V rpy=(-0.1, 0.2, 0.0) loop=752us ble=0 rx=0/0
+[TIMING] samples=800 period_last_us=2498 period_max_us=2625 exec_max_us=895 backlog_ticks=0 wait_timeouts=0 overruns=0 imu_errors=0 adc_max_us=105 imu_max_us=650 control_max_us=145 output_max_us=52 dt_clamps=0 window=2 uptime_ms=4510 ble=1 rx_ok=64
+[STAT] st=0 cal=0 vbat=3.95V rpy=(0.2, -0.1, 0.4) loop=781us ble=1 rx=64/0

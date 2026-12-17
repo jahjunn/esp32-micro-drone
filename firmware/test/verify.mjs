@@ -114,6 +114,7 @@ lines.forEach((hex, index) => {
 for (const state of Object.values(FlightState))
   assert.ok(states.has(state), 'missing state ' + state);
 // Synthetic serial records exercise the parser only. They provide no board measurements.
+execFileSync(process.execPath, [resolve(dir, 'test_serial_log.mjs')], { stdio: 'inherit' });
 const records = Array.from({ length: 301 }, (_, i) =>
   `[TIMING] window=${i + 1} uptime_ms=${(0xffffff00 + i * 2000) >>> 0} ble=1 rx_ok=${100 + 100 * i} ` +
   'samples=800 period_last_us=2500 period_max_us=2600 exec_max_us=800 backlog_ticks=0 wait_timeouts=0 ' +
