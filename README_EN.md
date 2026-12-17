@@ -17,7 +17,7 @@ Our micro quadcopter uses a custom PCB as its airframe. A dual-core ESP32-S3 run
 
 | Completed | Pending |
 | --- | --- |
-| Host-side flight controller tests, synthetic closed-loop simulations, BLE protocol replay and firmware builds for both ESP32-S3 configurations | Propeller-free bench tests, tuning on the assembled aircraft and first flight |
+| Host-side flight controller tests, synthetic closed-loop simulations, BLE protocol replay and firmware builds for both ESP32-S3 configurations | BLE tests on a physical phone and board, propeller-free bench tests, tuning on the assembled aircraft and first flight |
 
 ## Ground station preview
 
@@ -68,12 +68,12 @@ Omitting `-e` selects N16R8 by default. For an N8 board, select the environment 
 
 ## Capabilities
 
-Our goals for this iteration are attitude stabilization, heading hold, manual flight and brief hovering with some drift.
+Our goals for this iteration are attitude stabilization, manual flight and brief hovering with some drift.
 
 | Feature | Current status |
 | --- | --- |
 | Attitude stabilization | Implemented and tested on the host. Bench and flight tests are pending. |
-| Magnetic heading hold | The magnetometer driver is ready. Sensor fusion is pending, so yaw control currently tracks angular rate. |
+| Magnetic heading hold | The magnetometer driver compiles but is not used by the control loop. Sensor fusion is pending, so yaw control currently tracks angular rate. |
 | Manual control over BLE | The link targets 50 Hz. Range and latency measurements are pending. |
 | Brief hovering | Awaiting flight tests. Some drift is expected. |
 | Altitude hold, position hold and fixed-distance moves | Proposed for P8. |
@@ -87,17 +87,17 @@ On v9, M3 uses GPIO6. The default GY-521 orientation places +X to the right and 
 
 | Component | Specification |
 | --- | --- |
-| Controller | ESP32-S3 DevKitC-1, N8 at U32 in the current design. N16R8 is also supported. |
+| Controller | ESP32-S3 DevKitC-1, N8 at U32 in the current design. A separate firmware build is available for N16R8. |
 | IMU | MPU6050 on a GY-521 module, I²C |
-| Magnetometer | QMC5883P, I²C address `0x2C` |
+| Magnetometer | P2 reserved for a magnetometer. The driver targets the QMC5883P at `0x2C` |
 | Motors | Four 8520 brushed coreless motors, 1S |
-| Motor drivers | Four AO3400 N-channel MOSFETs and four SS34 flyback diodes |
+| Motor drivers | Four AO3400A N-channel MOSFETs and four SS34 flyback diodes |
 | Battery | 1S, 3.7 V, 600 mAh, rated at least 25C |
-| Power | MT3608 boosts the 1S supply to 5 V for the ESP32. A voltage divider feeds VBAT to the ADC. |
+| Power | MT3608 boosts the 1S supply to 5 V for U32 and P1. P2 uses 3.3 V. A voltage divider feeds VBAT to the ADC. |
 | Airframe | Custom v9 PCB with 118.8 mm diagonal motor spacing and 8.7 mm motor holes |
 | Control link | ESP32-S3 BLE GATT with a requested 7.5–15 ms connection interval. The ground station supports Web Bluetooth, the Gamepad API and Capacitor. |
 
-Required parts cost about CNY 78, or CNY 70 with a PCB prototyping voucher.
+The [board BOM](docs/LCSC_BOM.md) lists five SS34 diodes, one for the boost converter and four for the motors. The [earlier estimate](docs/BOM.md) of about CNY 78 used an N16R8 board. The N8 build has yet to be priced.
 
 ## Software architecture
 
@@ -128,11 +128,11 @@ Dashed arrows trace the telemetry path. Motor percentages report commanded outpu
 
 - **Runtime** — Arduino and ESP-IDF with FreeRTOS on both ESP32-S3 cores.
   - Core 1 runs the 400 Hz control loop from IMU sampling through PWM output.
-  - Core 0 handles telemetry at 10–20 Hz, monitors the control loop and updates the status LED. The ground station targets 50 Hz for control frames. A `portMUX` protects the latest data shared between cores.
+  - Core 0 handles telemetry at a target rate of 20 Hz, monitors the control loop and updates the status LED. The ground station targets 50 Hz for control frames. A `portMUX` protects the latest data shared between cores.
 - **Protocol** — Little-endian frames with CRC-8. Control frames start with `0xAA 0x55` and telemetry frames with `0x55 0xAA`.
 - **Control** — Second-order Butterworth filters use 80 Hz for the gyroscope and 40 Hz for the accelerometer. A quaternion-based Mahony estimator feeds cascaded PID control. The Quad-X mixer scales corrections to manage saturation while preserving mean output.
 - **Outputs** — Four LEDC PWM channels at 20 kHz with 10-bit resolution.
-- **Protection** — The controller responds to command loss beyond 500 ms and excessive tilt. It warns at 3.5 V and latches a level-attitude target and throttle limit below 3.3 V. Descent rate remains uncontrolled without altitude feedback. The ground station emergency stop depends on BLE. Firmware support for the GPIO10 switch is pending.
+- **Protection** — The controller responds to command loss beyond 500 ms and excessive tilt. It warns when filtered voltage drops below 3.5 V and latches a level-attitude target and throttle limit below 3.3 V. Descent rate remains uncontrolled without altitude feedback. The ground station emergency stop depends on BLE. GPIO10 is a reserved net. The BOM lists no switch and the firmware does not read this pin.
 
 ## Repository layout
 
@@ -151,7 +151,7 @@ Dashed arrows trace the telemetry path. Motor percentages report commanded outpu
 
 ## Wokwi simulation
 
-The [standalone Wokwi demo](https://wokwi.com/projects/483199611888096257) uses an earlier design. It reads the IMU over I²C, estimates attitude with a complementary filter and uses LEDs to display the mixer outputs. See the [simulation guide](docs/WOKWI_SIMULATION.md).
+The [standalone Wokwi demo](https://wokwi.com/projects/483199611888096257) uses GPIO3 for the M3 LED. The current PCB and firmware use GPIO6. The demo reads the IMU over I²C, estimates attitude with a complementary filter and uses LEDs to display the mixer outputs. See the [simulation guide](docs/WOKWI_SIMULATION.md).
 
 Run the [software tests](#run-software-tests) to check the current Mahony estimator, cascaded PID, BLE protocol and shutdown logic. For analog power and MOSFET switching analysis, use NGspice or LTspice.
 
@@ -168,13 +168,14 @@ Run the [software tests](#run-software-tests) to check the current Mahony estima
 | Phase | Status |
 | --- | --- |
 | P0 · Component selection | Parts list complete. |
-| P1 · Hardware | The v9 outline, schematic and PCB guide are available. Board footprint and physical assembly checks are pending. |
+| P1 · Hardware | The v9 schematic, PCB design and matching BOM are available. Board footprint and physical assembly checks are pending. |
 | P2 · Development environment | PlatformIO configuration, board settings and project structure are in place. |
 | P3 · Drivers and communications | Both sensor drivers, motor output, battery sensing, WS2812 status and calibration indicators, BLE server and protocol compile together. |
 | P4 · Algorithms and tests | Cascaded PID, host tests and firmware builds pass. See the [test coverage notes](docs/ERRATA.md). |
 | P5 · Dual-core scheduling | The 400 Hz timer-driven control task and 20 Hz monitoring task build into `firmware.bin`. On-board testing is pending. |
-| P6 · Ground station and tuning | Node.js tests cover the ground station, safety states and simulated mixing. Hardware integration and tuning are pending. |
-| P7–P9 | Work has yet to begin. |
+| P6 · Ground station and tuning | Node.js tests and browser checks with simulated BLE pass. Hardware integration and tuning are pending. |
+| P7–P8 · Flight and extensions | No flight data yet. Heading fusion remains pending. |
+| P9 · Publication | Bilingual documentation and CI are available. Manufacturing files, hardware test records and licensing review remain pending. |
 
 See the [work plan](docs/WORKPLAN.md) and [review log](docs/ERRATA.md).
 

@@ -13,7 +13,7 @@
   - **横滚 Roll (`+`)**：机身向右倾斜（左翼抬起、右翼下压）
   - **俯仰 Pitch (`+`)**：机头向上抬起（前侧抬起、后侧下压）
   - **偏航 Yaw (`+`)**：从机顶往下看顺时针右转（机头向右转）
-- **传感器贴装映射**：正面朝上贴装的 MPU6050 芯片原生坐标系为 **FLU（+X前、+Y左、+Z上）**，且静止时测得向上支撑比力为 $+1g$。接入飞控算法前，**必须**调用 [`controller_map_flu_to_frd()`](file:///e:/Lightweight%20UAV%20Project/firmware/src/flight/controller.h#L185-L196) 转换为 FRD 右手系，严禁将芯片原始轴直接裸传给姿态解算或内环 PID。
+- **传感器贴装映射**：正面朝上贴装的 MPU6050 芯片原生坐标系为 **FLU（+X前、+Y左、+Z上）**，且静止时测得向上支撑比力为 $+1g$。接入飞控算法前，**必须**调用 [`controller_map_flu_to_frd()`](firmware/src/flight/controller.h#L222-L233) 转换为 FRD 右手系，严禁将芯片原始轴直接裸传给姿态解算或内环 PID。
 - **混控器符号校验**：
   - 当需要向右滚转力矩（`roll > 0`）时，左侧电机（M3/M4）必须加速（`+`），右侧电机（M1/M2）必须减速（`-`）；
   - 当需要抬头力矩（`pitch > 0`）时，前侧电机（M1/M4）必须加速（`+`），后侧电机（M2/M3）必须减速（`-`）；
@@ -58,4 +58,4 @@
 ## 7. 地面站与实体手柄防卡死铁律（Controller Safety）
 - **死区显式归零与油门防暴冲**：Web Gamepad 实体手柄回中进入死区时，必须向自回中摇杆（Roll / Pitch / Yaw）显式写入 `0.0`，严禁因跳过 `if` 分支导致虚拟摇杆冻结在死区边缘；标准弹簧回中手柄（Xbox / PS）的油门轴默认走带死区速率积分的**增量油门**（禁止因未拨动手柄静止在 `0.0` 而跳变至 `50%` 推力），切至 USB 航模控**直映模式**时必须启用 Soft-Takeover 防暴冲接管保护。
 - **断连与切后台强制上锁归零（E-04）**：监听 `gamepaddisconnected`（含轮询掉线下降沿检测）、`visibilitychange`（`document.hidden`）、`blur`、`pagehide` 事件，一律立即清空油门并回中弹簧轴；若此前处于解锁态（`isArmed`），**必须同步强制上锁（`armed = false`）、锁存急停并连发 `KILL` 急停帧**；实体急停按键（如 B 键 / `Escape` / 解锁态 `Space`）必须防长按连发或浏览器按钮焦点误触。
-- **Mode-2 人机操作 -> 航空 FRD 转换边界**：机载控制律与 13B BLE 控制帧严格锁死 FRD 右手系（`+Pitch = 抬头`），前端交互输出合成层（[`buildControlInput()`](file:///e:/Lightweight%20UAV%20Project/controller/src/flight_logic.ts#L64-L89)）必须将右摇杆前推与 `▲ 前微调` 映射为 **FRD 负俯仰（`-pitch_target` 低头前飞）**，且离线仿真器（[`QuadSimulator`](file:///e:/Lightweight%20UAV%20Project/controller/src/flight_logic.ts#L307-L487)）的 Quad-X 混控、12% 怠速保底、分级倾角保护与低压单向锁存必须与固件保持 1:1 一致。
+- **Mode-2 人机操作 -> 航空 FRD 转换边界**：机载控制律与 13B BLE 控制帧严格锁死 FRD 右手系（`+Pitch = 抬头`），前端交互输出合成层（[`buildControlInput()`](controller/src/flight_logic.ts#L87-L112)）必须将右摇杆前推与 `▲ 前微调` 映射为 **FRD 负俯仰（`-pitch_target` 低头前飞）**，且离线仿真器（[`QuadSimulator`](controller/src/flight_logic.ts#L385-L591)）的 Quad-X 混控、12% 怠速保底、分级倾角保护与低压单向锁存必须与固件保持 1:1 一致。

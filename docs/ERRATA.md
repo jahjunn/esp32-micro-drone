@@ -2,7 +2,7 @@
 
 > **用途**：把每一次代码复核发现的问题固化下来，下次复核时**逐条勾选**，形成可追踪的修复进度。
 > **怎么维护**：查出问题 → 在 §2 主表加一行（分配新 ID）→ §3 写详情与验收标准 → 修好后把状态改成 ✅ 并补证据 → 复核通过后移到 §4 归档 → §7 追加一行变更记录。
-> **最近复核**：2026-11-25。开机解锁、断链锁存与闭环仿真见 §10；第三方审查复核见 §9。
+> **记录范围**：§1–4、§6–10 保留当时的版本、测试数量与问题状态。当前进度见[工作计划](WORKPLAN.md)，硬件以[定稿工程](../hardware/README.md)为准。
 
 ---
 
@@ -239,24 +239,22 @@
 
 ---
 
-## 5. 复核命令（每次改完跑一遍，PowerShell 5.1）
+## 5. 复核命令
 
-```powershell
-New-Item -ItemType Directory -Force firmware/test/output | Out-Null
-foreach ($t in @("biquad_lpf", "mahony", "pid", "mixer", "safety", "controller", "protocol", "heartbeat")) {
-  Remove-Item "firmware/test/output/test_$t.exe" -ErrorAction SilentlyContinue
-  gcc -O2 -std=c11 -Wall -Wextra -Werror=return-type "firmware/test/test_$t.c" -lm -o "firmware/test/output/test_$t.exe"
-  if ($LASTEXITCODE -ne 0) { Write-Error "BUILD_FAIL: $t"; break }
-  & ".\firmware\test\output\test_$t.exe"
-  if ($LASTEXITCODE -ne 0) { Write-Error "TEST_FAIL: $t"; break }
-}
-D:\Nodejs\node.exe controller/test/verify_protocol.mjs
-D:\Nodejs\node.exe controller/test/verify_controller.mjs
+从仓库根目录运行，工具链见[快速开始](../README.md#快速开始)。以下步骤对应[软件 CI](../.github/workflows/software.yml)，任一步失败需先检查原因。
+
+```sh
+node firmware/test/verify.mjs
+npm --prefix controller ci
+npm --prefix controller test
+npm --prefix controller run build
+python -m pip install openpyxl==3.1.5
+python -X utf8 hardware/check_interfaces.py
+python -X utf8 hardware/test_interfaces.py -v
+pio run -d firmware -e esp32-s3-devkitc-1 -e esp32-s3-devkitc-1-n8
 ```
 
-> `firmware/test/output/` 与 `*.exe` 不应提交至 git。
-
----
+`verify.mjs` 自动发现 `test_*.c`，同时运行驱动模拟、时序解析测试与协议回放。另可运行[浏览器回归](../controller/README.md#可选的浏览器回归)和[主机基准](BENCH.md#软件侧性能复核)。板端性能需要真实串口日志。
 
 ## 6. 评分趋势（历史基线留档）
 
@@ -410,3 +408,10 @@ New-Item -ItemType Directory -Force firmware/test/output | Out-Null
 gcc -O2 -std=c11 -Wall -Wextra -Werror=return-type firmware/test/test_flight_scenarios.c -lm -o firmware/test/output/test_flight_scenarios.exe
 if ($LASTEXITCODE -eq 0) { & .\firmware\test\output\test_flight_scenarios.exe }
 ```
+
+
+## 11. 2026-12-17 文档复核
+
+- §9 的 v8 孔位和备料状态属于当时的评审基线。当前使用 v9，四个电机孔设计直径为 8.7 mm，装配与推力待测。
+- 当前 M3 使用 GPIO6。默认安装角为 90°。§8 中的 FLU 转 FRD 公式使用驱动补偿后的机体输入，完整映射见[安装说明](HARDWARE_PIN_AND_FIRMWARE_CHANGES.md)。
+- 固件的 IMU 连续无效判定采用 40 拍和累计实测周期 100 ms 两个条件，先达到者生效。控制任务与无线链路的超时独立判定，见[架构说明](ARCHITECTURE.md)。
