@@ -21,11 +21,11 @@ Our micro quadcopter uses a custom PCB as its airframe. A dual-core ESP32-S3 run
 
 ## Ground station preview
 
-The ground station supports dual touch sticks in portrait and landscape, physical gamepads and offline simulation. The screenshots and linked guides are in Chinese.
+The ground station supports dual touch sticks in portrait and landscape, physical gamepads and offline simulation. Tap the gear icon for [connection checks](controller/README.md#连接自检) covering the page's security context, Bluetooth API support, current telemetry and any condition blocking an arm request. [Link diagnostics](controller/README.md#通信诊断) show write and telemetry rates, failed writes, sequence gaps and recent activity. The screenshots use simulated data. The interface and linked guides are in Chinese.
 
-| Flight controls | Settings and simulation |
+| Flight controls | Connection checks, link diagnostics and simulation |
 | :---: | :---: |
-| ![Artificial horizon, battery voltage and dual sticks](docs/images/controller-cockpit.jpg) | ![Layout, control rates and simulation settings](docs/images/controller-dialog.jpg) |
+| ![Artificial horizon, battery voltage and dual sticks](docs/images/controller-cockpit.jpg) | ![Connection checks, link diagnostics and simulator controls](docs/images/controller-dialog.jpg) |
 
 ## Quick start
 
@@ -39,7 +39,7 @@ For offline simulation, all you need is Node.js 24. You can skip the npm install
 node controller/dev_server.mjs
 ```
 
-Open [http://localhost:5173](http://localhost:5173) on your computer. The page starts in offline simulation mode. Use the gear icon in the upper right to simulate low voltage, excessive tilt or an interruption in the control stream.
+Open [http://localhost:5173](http://localhost:5173) on your computer. The page starts in offline simulation mode. Tap the gear icon in the upper right to simulate low voltage or excessive tilt. The [link exercises](controller/README.md#离线通信演练) let you interrupt commands, pause telemetry or drop three telemetry frames.
 
 On a phone, open the LAN address printed by the server to try the interface and simulator over HTTP. For a live BLE connection, follow the [ground station guide](controller/README.md). The BLE control characteristic currently accepts commands without operator authentication. Use it only in a controlled test environment.
 

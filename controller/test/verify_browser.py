@@ -43,6 +43,12 @@ def verify_controls(page):
       navigator.getGamepads = () => [window.pad];
     }""")
     expect(page.locator("#gamepad-status")).to_contain_text("test")
+    page.locator("#btn-settings").click()
+    expect(page.locator("#check-arm")).to_have_text("先松开手柄急停键")
+    page.evaluate("window.pad.buttons[1].pressed = false")
+    expect(page.locator("#check-arm")).to_have_text("先将手柄油门回中")
+    page.evaluate("window.pad.buttons[1].pressed = true")
+    expect(page.locator("#settings-dialog")).not_to_be_visible()
     arm.click(delay=750)
     check(False)
     expect(page.locator("#val-thr")).to_have_text("0%")
@@ -56,8 +62,8 @@ def verify_controls(page):
     check(False)
 
 
-def verify_web_ble(page):
-    """Exercise the production Web Bluetooth adapter with an in-memory GATT peer."""
+def install_mock_ble(page):
+    """Model a GATT peer with its own 20 Hz telemetry timer and 8-bit counter."""
     page.evaluate("""() => {
       const device = new EventTarget();
       const telemetry = new EventTarget();
@@ -71,20 +77,49 @@ def verify_web_ble(page):
         return crc;
       };
       window.framesSent = [];
+      window.pickerCount = 0;
       window.bootFault = false;
-      telemetry.startNotifications = async () => telemetry;
+      window.nextTelemetrySeq = 254;
+      let timer, lastFrame;
+      telemetry.startNotifications = async () => {
+        timer = setInterval(() => {
+          if (!lastFrame || window.pauseTelemetry) return;
+          const request = lastFrame[3] & 1;
+          const lateLock = request && window.lateLockOnce;
+          if (lateLock) window.lateLockOnce = false;
+          const state = bootFault || (request && window.failOnArm) ? 4 : lateLock ? 0 : request;
+          const reply = new Uint8Array(19);
+          const seq = window.repeatSeq || lateLock || (request && window.lateOnArm)
+            ? nextTelemetrySeq - (window.repeatSeq ? 1 : 2) : nextTelemetrySeq++;
+          reply.set([85, 170, seq & 255, state]);
+          const view = new DataView(reply.buffer);
+          view.setUint16(4, window.mockVbatMv ?? 3950, true);
+          view.setInt16(6, window.mockRoll10 ?? 0, true);
+          view.setInt16(8, window.mockPitch10 ?? 0, true);
+          if (state === 1 || window.mockMotorActive) reply.fill(12, 12, 16);
+          reply[18] = crc8(reply.slice(0, 18));
+          telemetry.value = view;
+          if (request && window.expireOnArm) {
+            // Simulate an overdue callback running before the browser's timeout task.
+            window.expireOnArm = false;
+            const now = performance.now.bind(performance);
+            performance.now = () => now() + 1501;
+          }
+          telemetry.dispatchEvent(new Event('characteristicvaluechanged'));
+        }, 50);
+        return telemetry;
+      };
       const control = {writeValueWithoutResponse: async view => {
+        if (window.rejectWrites || window.rejectOnce) {
+          window.rejectOnce = false;
+          throw new Error('mock write rejected');
+        }
+        if (window.stallWrites) return new Promise(() => {});
         const frame = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
         if (frame.length !== 13 || frame[0] !== 170 || frame[1] !== 85 ||
             crc8(frame.slice(0, 12)) !== frame[12]) return;
-        framesSent.push(Array.from(frame));
-        const state = bootFault ? 4 : frame[3] & 1;
-        const reply = new Uint8Array(19);
-        reply.set([85, 170, frame[2], state, 110, 15]); // 3950 mV
-        if (state === 1 || window.mockMotorActive) reply.fill(12, 12, 16);
-        reply[18] = crc8(reply.slice(0, 18));
-        telemetry.value = new DataView(reply.buffer);
-        telemetry.dispatchEvent(new Event('characteristicvaluechanged'));
+        lastFrame = Array.from(frame);
+        framesSent.push(lastFrame);
       }};
       device.name = 'UAV-test';
       device.gatt = {
@@ -96,20 +131,184 @@ def verify_web_ble(page):
           if (id === uuid(3)) return telemetry;
         },
         disconnect() {
+          clearInterval(timer);
+          lastFrame = null;
           this.connected = false;
           device.dispatchEvent(new Event('gattserverdisconnected'));
         },
       };
       Object.defineProperty(navigator, 'bluetooth', {
-        value: {requestDevice: async () => device}, configurable: true
+        value: {requestDevice: async () => { pickerCount++; return device; }}, configurable: true
       });
     }""")
+
+
+def verify_preflight(page):
+    """Blocked Web BLE must leave the active simulator and its diagnostics intact."""
+    install_mock_ble(page)
+    settings = page.locator("#btn-settings")
+    close = page.locator("#btn-settings-close")
+    connect = page.locator("#btn-ble-connect")
+    settings.click()
+    expect(page.locator("#check-context")).to_have_text("安全上下文")
+    expect(page.locator("#check-bluetooth")).to_have_text("Web Bluetooth 可用")
+    expect(page.locator("#check-status")).to_have_text("实机未连接")
+    expect(page.locator("#check-telemetry")).to_contain_text("仿真 · 已上锁")
+    expect(page.locator("#check-arm")).to_have_text("仅仿真 · 可请求解锁")
+    page.locator("#sim-telemetry-gap").click()
+    expect(page.locator("#diag-seq-gaps")).to_have_text("3 帧")
+    close.click()
+
+    for secure, field, hint in [(False, "context", "HTTPS"), (True, "bluetooth", "支持 Web Bluetooth")]:
+        page.evaluate("""secure => {
+          Object.defineProperty(window, 'isSecureContext', {value: secure, configurable: true});
+          if (secure) Object.defineProperty(navigator, 'bluetooth', {value: undefined, configurable: true});
+        }""", secure)
+        settings.click()
+        expect(page.locator("#check-status")).to_have_text("环境受限")
+        expect(page.locator(f"#check-{field}")).to_contain_text(hint)
+        if not secure:
+            expect(page.locator("#check-bluetooth")).to_have_text("切换地址后再检查")
+        close.click()
+        connect.click()
+        expect(page.locator("#alert-banner")).to_contain_text(hint)
+        expect(page.locator("#conn-label")).to_have_text("离线仿真")
+        expect(page.locator("#diag-seq-gaps")).to_have_text("3 帧")
+    assert page.evaluate("pickerCount") == 0
+
+    page.evaluate("window.Capacitor = {isNativePlatform: () => true}")
+    settings.click()
+    expect(page.locator("#check-context")).to_have_text("原生 App")
+    expect(page.locator("#check-bluetooth")).to_have_text("原生 BLE")
+    page.locator("#btn-sim-toggle").click()
+    expect(page.locator("#diag-status")).to_have_text("上次仿真")
+    expect(page.locator("#check-telemetry")).to_have_text("未连接")
+    expect(page.locator("#check-arm")).to_have_text("连接飞控或开启仿真")
+    close.click()
+
+
+def verify_arm_confirmation(page):
+    """Check inconsistent locked telemetry, old notifications and delayed acknowledgments."""
+    install_mock_ble(page)
+    arm = page.locator("#btn-arm-toggle")
+    page.evaluate("window.mockMotorActive = true")
+    page.locator("#btn-ble-connect").click()
+    page.locator("#btn-settings").click()
+    expect(page.locator("#check-arm")).to_have_text("已上锁但电机指令非零")
+    page.evaluate("window.mockMotorActive = false; window.repeatSeq = true")
+    expect(page.locator("#check-arm")).to_have_text("等待遥测序号更新")
+    page.locator("#btn-settings-close").click()
+    arm.click(delay=700)
+    assert page.evaluate("framesSent.length > 0 && framesSent.every(f => !(f[3] & 1))")
+    page.evaluate("window.repeatSeq = false; window.lateOnArm = true")
+    expect(page.locator("#arm-hint")).to_contain_text("保持机身静止")
+    arm.click(delay=750)
+    page.locator("#btn-settings").click()
+    expect(page.locator("#check-arm")).to_contain_text("等待飞控确认")
+    expect(page.locator("#check-telemetry")).to_have_text("BLE · 序号未更新")
+    expect(page.locator("#flight-state-pill")).to_have_text("等待确认")
+    expect(arm).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#btn-sim-toggle")).to_be_disabled()
+    page.locator("#btn-settings-close").click()
+    expect(page.locator("#alert-banner")).to_contain_text("解锁未获确认")
+    assert page.evaluate("framesSent.some(f => f[3] & 1)")
+    page.evaluate("window.lateOnArm = false")
+
+    for fault in ("failOnArm", "expireOnArm"):
+        expect(page.locator("#arm-hint")).to_contain_text("保持机身静止")
+        page.evaluate("key => { framesSent.length = 0; window[key] = true }", fault)
+        arm.click(delay=750)
+        page.wait_for_function("framesSent.some(f => f[3] & 1) && !(framesSent.at(-1)[3] & 1)", timeout=850)
+        expect(page.locator("#alert-banner")).to_contain_text("解锁未获确认")
+        expect(arm).to_have_attribute("aria-pressed", "false")
+        page.evaluate("key => { window[key] = false }", fault)
+
+    # Once armed, a LOCKED notification still takes priority, even when it is late.
+    expect(page.locator("#arm-hint")).to_contain_text("保持机身静止")
+    arm.click(delay=750)
+    expect(arm).to_have_attribute("aria-pressed", "true")
+    page.evaluate("window.lateLockOnce = true")
+    expect(page.locator("#alert-banner")).to_contain_text("飞控报告已上锁")
+    expect(arm).to_have_attribute("aria-pressed", "false")
+    page.wait_for_function("!(framesSent.at(-1)[3] & 1)", timeout=1000)
+
+
+def verify_web_ble(page):
+    """Exercise the production Web Bluetooth adapter with an in-memory GATT peer."""
+    install_mock_ble(page)
     connect = page.locator("#btn-ble-connect")
     arm = page.locator("#btn-arm-toggle")
+    settings = page.locator("#btn-settings")
+    close = page.locator("#btn-settings-close")
+    hz = re.compile(r"^[1-9]\d* Hz$")
+    timestamp = re.compile(r"^\d{2}:\d{2}:\d{2} · .+ 前$")
+    page.evaluate("window.pauseTelemetry = true")
     connect.click()
     expect(page.locator("#conn-label")).to_have_text("UAV-test")
+    settings.click()
+    assert page.evaluate("pickerCount") == 1
+    expect(page.locator("#check-status")).to_have_text("BLE 已连接")
+    expect(page.locator("#check-telemetry")).to_have_text("BLE · 等待首帧")
+    expect(page.locator("#check-arm")).to_have_text("等待飞控遥测")
+    expect(page.locator("#sim-link")).to_be_hidden()
+    expect(page.locator("#sim-toolbar")).to_be_hidden()
+    expect(page.locator("#diag-status")).to_have_text("等待遥测")
+    expect(page.locator("#diag-last-rx")).to_have_text("—")
+    expect(page.locator("#diag-rx-hz")).to_have_text("—")
+    expect(page.locator("#diag-seq-gaps")).to_have_text("—")
+    expect(page.locator("#diag-last-tx")).to_have_text(timestamp)
+    page.evaluate("window.pauseTelemetry = false")
     expect(page.locator("#flight-state-pill")).to_have_text("已上锁")
     assert page.evaluate("framesSent[0][3] & 3") == 0
+    expect(page.locator("#check-arm")).to_have_text("可发送解锁请求")
+    # The display and the actual gate must agree even at millivolt and combined tilt boundaries.
+    for mv, roll, pitch, voltage, reason in [
+        (3499, 0, 0, "3.499 V", "电池低于 3.50 V"),
+        (3500, 600, 0, "3.50 V", None),
+        (4501, 0, 0, "4.501 V", "1S 电压异常"),
+        (4500, 0, 0, "4.50 V", None),
+        (3950, 500, 500, "3.95 V", "倾角过大"),
+        (3950, 0, 0, "3.95 V", None),
+    ]:
+        page.evaluate("v => { [window.mockVbatMv, window.mockRoll10, window.mockPitch10] = v }",
+                      [mv, roll, pitch])
+        expect(page.locator("#check-telemetry")).to_have_text(f"BLE · 已上锁 · {voltage}")
+        expect(page.locator("#vbat-val")).to_have_text(voltage)
+        expect(page.locator("#check-arm")).to_contain_text(reason or "可发送解锁请求")
+        expect(page.locator("#arm-hint")).to_contain_text(reason or "保持机身静止")
+    assert page.evaluate("framesSent.every(f => !(f[3] & 1))")
+    page.evaluate("window.nextTelemetrySeq += 3; window.rejectOnce = true")
+    expect(page.locator("#diag-status")).to_have_text("正在接收")
+    expect(page.locator("#diag-hz")).to_have_text(hz)
+    expect(page.locator("#diag-rx-hz")).to_have_text(hz)
+    expect(page.locator("#diag-write-failures.attention")).to_have_text("1 次")
+    expect(page.locator("#diag-seq-gaps.attention")).to_have_text("3 帧")
+    expect(page.locator("#diag-last-rx")).to_have_text(timestamp)
+    page.evaluate("window.pauseTelemetry = true")
+    expect(page.locator("#diag-status")).to_have_text("遥测超时")
+    expect(page.locator("#check-telemetry")).to_have_text("BLE · 遥测超时")
+    expect(page.locator("#check-arm")).to_have_text("等待飞控遥测")
+    expect(page.locator("#diag-rx-hz.stalled")).to_have_text("0 Hz")
+    expect(page.locator("#diag-last-rx.stalled")).to_have_text(timestamp)
+    expect(page.locator("#diag-hz")).to_have_text(hz)
+    expect(page.locator("#m1-value")).to_have_text("—")
+    expect(page.locator("#arm-hint")).to_contain_text("等待飞控遥测")
+    page.evaluate("window.pauseTelemetry = false")
+    expect(page.locator("#diag-status")).to_have_text("正在接收")
+    expect(page.locator("#diag-rx-hz")).to_have_text(hz)
+    expect(page.locator("#diag-seq-gaps")).to_have_text("3 帧")
+    expect(page.locator("#check-arm")).to_have_text("可发送解锁请求")
+    close.click()
+    # An interlock that changes during the 600 ms hold must veto the request.
+    arm.focus()
+    page.keyboard.down("Enter")
+    expect(arm).to_have_class(re.compile(r"\bholding\b"))
+    page.evaluate("window.mockVbatMv = 3400")
+    expect(page.locator("#alert-banner")).to_contain_text("电池低于 3.50 V")
+    page.keyboard.up("Enter")
+    assert page.evaluate("framesSent.every(f => !(f[3] & 1))")
+    page.evaluate("window.mockVbatMv = 3950")
+    expect(page.locator("#arm-hint")).to_contain_text("保持机身静止")
     arm.click(delay=750)
     expect(arm).to_have_attribute("aria-pressed", "true")
     expect(connect).to_be_disabled()
@@ -121,6 +320,9 @@ def verify_web_ble(page):
     page.evaluate("window.bootFault = window.mockMotorActive = true")
     connect.click()
     expect(page.locator("#flight-state-pill")).to_have_text("故障急停")
+    settings.click()
+    expect(page.locator("#check-arm")).to_contain_text("飞控故障锁存")
+    close.click()
     expect(connect).to_be_disabled()
     page.evaluate("window.mockMotorActive = false")
     expect(connect).to_be_enabled(timeout=1500)
@@ -128,6 +330,112 @@ def verify_web_ble(page):
     expect(arm).to_have_attribute("aria-pressed", "false")
     connect.click()
     expect(page.locator("#conn-label")).to_have_text("未连接")
+
+    # Lose the write path while armed. The local lock must survive reconnection.
+    page.evaluate("window.bootFault = false")
+    connect.click()
+    expect(page.locator("#flight-state-pill")).to_have_text("已上锁")
+    arm.click(delay=750)
+    expect(arm).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#tx-hz-val")).to_have_text(re.compile(r"^[1-9]\d* Hz$"))
+    page.evaluate("window.rejectWrites = true")
+    expect(page.locator("#conn-label")).to_have_text("未连接")
+    expect(page.locator("#alert-banner")).to_contain_text("连续 5 次写入失败")
+    expect(arm).to_have_attribute("aria-pressed", "false")
+    expect(page.locator("#val-thr")).to_have_text("0%")
+    expect(page.locator("#tx-hz-val")).to_have_text("0 Hz")
+    settings.click()
+    expect(page.locator("#diag-status")).to_have_text("上次 BLE")
+    expect(page.locator("#check-telemetry")).to_have_text("未连接")
+    expect(page.locator("#check-arm")).to_have_text("连接飞控或开启仿真")
+    expect(page.locator("#diag-write-failures")).to_have_text("5 次")
+    expect(page.locator("#diag-last-tx")).to_have_text(timestamp)
+    expect(page.locator("#diag-last-rx")).to_have_text(timestamp)
+    expect(page.locator("#diag-rx-hz")).to_have_text("0 Hz")
+    expect(page.locator("#diag-hz")).to_have_text("0 Hz")
+    close.click()
+    page.evaluate("window.rejectWrites = false; framesSent.length = 0")
+    connect.click()
+    expect(page.locator("#arm-hint")).to_contain_text("急停已锁存")
+    page.wait_for_function("framesSent.length >= 4")
+    assert page.evaluate("framesSent.every(f => !(f[3] & 1) && f[4] === 0 && f[5] === 0)")
+    settings.click()
+    expect(page.locator("#check-arm")).to_contain_text("急停已锁存")
+    expect(page.locator("#diag-write-failures")).to_have_text("0 次")
+    expect(page.locator("#diag-seq-gaps")).to_have_text("0 帧")
+    close.click()
+    page.evaluate("window.stallWrites = true")
+    expect(page.locator("#conn-label")).to_have_text("未连接")
+    expect(page.locator("#alert-banner")).to_contain_text("蓝牙写入超时")
+    expect(page.locator("#tx-hz-val")).to_have_text("0 Hz")
+    expect(page.locator("#diag-write-failures")).to_have_text("1 次")
+
+
+def verify_sim_link(page):
+    """Exercise both link directions with the simulator and the real settings buttons."""
+    settings = page.locator("#btn-settings")
+    close = page.locator("#btn-settings-close")
+    arm = page.locator("#btn-arm-toggle")
+    rx_loss = page.locator("#sim-telemetry-loss")
+    tx_loss = page.locator("#sim-control-loss")
+    gap = page.locator("#sim-telemetry-gap")
+    status = page.locator("#diag-status")
+    hz = re.compile(r"^[1-9]\d* Hz$")
+    settings.tap()
+    expect(page.locator("#diag-rx-hz")).to_have_text(hz)
+    gap.tap()
+    expect(page.locator("#diag-seq-gaps.attention")).to_have_text("3 帧")
+    expect(status).to_have_text("离线仿真")
+
+    # No new arming when RX is stale, even though periodic TX continues.
+    rx_loss.tap()
+    expect(tx_loss).to_be_disabled()
+    expect(gap).to_be_disabled()
+    expect(status).to_have_text("遥测超时")
+    expect(page.locator("#check-telemetry")).to_have_text("仿真 · 遥测超时")
+    expect(page.locator("#check-arm")).to_have_text("等待飞控遥测")
+    expect(page.locator("#diag-rx-hz")).to_have_text("0 Hz")
+    expect(page.locator("#diag-hz")).to_have_text(hz)
+    expect(page.locator("#m1-value")).to_have_text("—")
+    close.tap()
+    arm.click(delay=750)
+    expect(page.locator("#alert-banner")).to_contain_text("等待飞控遥测")
+    expect(page.locator("#flight-state-pill")).to_have_text("已上锁")
+    settings.tap()
+    expect(page.locator("#diag-rx-hz")).to_have_text(hz)
+    assert int(page.locator("#diag-seq-gaps").inner_text().split()[0]) > 3
+    close.tap()
+
+    # Missing telemetry alone must not be taken as a confirmed stop.
+    arm.click(delay=750)
+    expect(arm).to_have_attribute("aria-pressed", "true")
+    settings.tap()
+    rx_loss.tap()
+    expect(status).to_have_text("遥测超时")
+    expect(page.locator("#btn-sim-toggle")).to_be_disabled()
+    expect(page.locator("#btn-ble-connect")).to_be_disabled()
+    page.locator("#btn-dialog-kill").tap()
+    expect(page.locator("#val-thr")).to_have_text("0%")
+    expect(page.locator("#flight-state-pill")).to_have_text("已上锁")
+    expect(page.locator("#arm-hint")).to_contain_text("急停已锁存")
+    for i in range(1, 5):
+        expect(page.locator(f"#m{i}-value")).to_have_text("0%")
+
+    # Losing commands instead should trip the simulated failsafe with RX still fresh.
+    arm.click(delay=750)
+    expect(arm).to_have_attribute("aria-pressed", "true")
+    settings.tap()
+    tx_loss.tap()
+    expect(rx_loss).to_be_disabled()
+    expect(page.locator("#flight-state-pill")).to_have_text("故障急停")
+    expect(status).to_have_text("离线仿真")
+    expect(page.locator("#diag-rx-hz")).to_have_text(hz)
+    expect(tx_loss).to_be_enabled()
+    expect(page.locator("#flight-state-pill")).to_have_text("故障急停")
+    close.tap()
+    expect(page.locator("#arm-label")).to_contain_text("上锁复位")
+    arm.click(delay=750)
+    expect(page.locator("#flight-state-pill")).to_have_text("已上锁")
 
 
 def verify_mobile(page):
@@ -161,6 +469,20 @@ def verify_mobile(page):
             box = page.locator(selector).bounding_box()
             assert box and box["width"] > 0 and box["height"] > 0, (w, h, selector, box)
             assert 0 <= box["x"] <= w - box["width"] and 0 <= box["y"] <= h - box["height"], (w, h, selector, box)
+        settings()
+        expect(page.locator("#diag-status")).to_have_text("离线仿真")
+        expect(page.locator("#diag-write-failures")).to_have_text("—")
+        expect(page.locator("#diag-seq-gaps")).to_have_text("0 帧")
+        expect(page.locator("#diag-rx-hz")).to_have_text(re.compile(r"^[1-9]\d* Hz$"))
+        assert page.locator(".dialog-body").evaluate("el => el.scrollWidth <= el.clientWidth + 1"), (w, h)
+        expect(page.locator(".preflight .diag-grid")).to_be_in_viewport(ratio=1)
+        expect(page.locator(".telemetry-section .diag-grid")).to_be_in_viewport(ratio=1)
+        page.locator("#sim-telemetry-loss").scroll_into_view_if_needed()
+        expect(page.locator("#sim-link")).to_be_in_viewport(ratio=1)
+        expect(page.locator("#btn-dialog-kill")).to_be_in_viewport(ratio=1)
+        page.locator(".frame-details").scroll_into_view_if_needed()
+        expect(page.locator("#btn-dialog-kill")).to_be_in_viewport(ratio=1)
+        close()
 
     left, right = "#stick-left-zone", "#stick-right-zone"
     touch("touchStart", pos(left, 1, dy=0.25), pos(right, 2))
@@ -181,6 +503,7 @@ def verify_mobile(page):
     expect(arm).to_have_attribute("aria-pressed", "false")
 
     settings()
+    expect(page.locator("#check-arm")).to_contain_text("油门降至 5% 以内")
     page.locator("#layout-split").tap()
     page.locator("#rate-half").tap()
     expect(page.locator("#val-thr")).to_have_text("0%")
@@ -236,8 +559,17 @@ if __name__ == "__main__":
             errors = []
             page.on("pageerror", lambda err: errors.append(str(err)))
             page.goto(f"http://127.0.0.1:{server.server_port}", wait_until="networkidle")
+            verify_preflight(page)
+            print("[PASS] Web and native preflight, blocked connection preserves simulation, no automatic picker")
+            page.reload(wait_until="networkidle")
+            verify_arm_confirmation(page)
+            print("[PASS] Motor command consistency, repeated sequence, late, fault and overdue arm responses")
+            page.reload(wait_until="networkidle")
             verify_web_ble(page)
-            print("[PASS] Web BLE mock connection, arm acknowledgement, emergency stop and fault disconnect")
+            print("[PASS] Web BLE diagnostics, telemetry loss/recovery, arm, KILL, write faults and locked reconnect")
+            page.reload(wait_until="networkidle")
+            verify_sim_link(page)
+            print("[PASS] Offline telemetry gaps, stale arm lockout, KILL during RX loss and TX failsafe")
             page.reload(wait_until="networkidle")
             verify_mobile(page)
             page.reload(wait_until="networkidle")

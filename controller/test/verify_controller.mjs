@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { FlightState, encodeControlFrame } from '../src/protocol.ts';
 import {
   CTRL_TILT_STANDARD_DEG,
+  CTRL_TRIM_STEP_DEG,
   MOTOR_IDLE_DEFAULT,
   QuadSimulator,
   SAFETY_TIMEOUT_MS,
@@ -61,8 +62,8 @@ const backInput = buildControlInput(
 assert.equal(backInput.pitch, 1.0, 'Mode-2 stick back (-1.0) must command FRD nose-up pitch (+1.0)');
 
 // 点击 2 次 "▲ 前微调" (-0.2 deg * 2 = -0.4 deg FRD)
-let pTrim = adjustTrimDeg(0.0, -0.2);
-pTrim = adjustTrimDeg(pTrim, -0.2);
+let pTrim = adjustTrimDeg(0.0, -CTRL_TRIM_STEP_DEG);
+pTrim = adjustTrimDeg(pTrim, -CTRL_TRIM_STEP_DEG);
 assert.equal(pTrim, -0.4);
 assert.equal(formatPitchTrimLabel(pTrim), '前 -0.4°');
 assert.equal(formatRollTrimLabel(0.4), '右 +0.4°');
@@ -351,7 +352,7 @@ try {
 console.log('[PASS] 8. Insecure HTTP connection reports HTTPS requirement');
 
 // 9. 多手柄掉线不能静默接管；取消的 BLE 连接不能覆盖正在运行的仿真。
-const originalGlobals = new Map(['window', 'navigator', 'requestAnimationFrame', 'cancelAnimationFrame']
+const originalGlobals = new Map(['window', 'navigator', 'isSecureContext', 'requestAnimationFrame', 'cancelAnimationFrame']
   .map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 const handlers = new Map();
 let nextFrame;
@@ -383,6 +384,7 @@ try {
 
   let finishSelection;
   let gattConnects = 0;
+  Object.defineProperty(globalThis, 'isSecureContext', { value: true, configurable: true });
   Object.defineProperty(globalThis, 'navigator', {
     value: { bluetooth: { requestDevice: () => new Promise((resolve) => { finishSelection = resolve; }) } },
     configurable: true,
@@ -393,6 +395,7 @@ try {
       onError: (message) => { throw new Error(message); } }
   );
   const pendingConnect = raceBle.connectBle();
+  assert.equal(typeof finishSelection, 'function', 'Device picker must open within the connection click');
   raceBle.startSimulator();
   finishSelection({ gatt: { connect: () => { gattConnects++; } } });
   await pendingConnect;

@@ -21,11 +21,11 @@
 
 ## 地面站预览
 
-地面站支持横竖屏双摇杆、实体手柄和离线仿真。下图展示操控界面与仿真设置。
+地面站支持横竖屏双摇杆、实体手柄和离线仿真。点击齿轮，[连接自检](controller/README.md#连接自检)会显示访问环境、蓝牙接口、当前遥测和解锁受阻的原因。[通信诊断](controller/README.md#通信诊断)可查看收发频率、写入失败次数、遥测序号缺口和最近收发时间。下图使用离线仿真数据。
 
-| 主操控界面 | 设置与仿真 |
+| 主操控界面 | 连接自检、通信诊断与仿真 |
 | :---: | :---: |
-| ![地面站主界面，含人工地平仪、电压显示和双摇杆](docs/images/controller-cockpit.jpg) | ![地面站设置面板，含布局、舵量和仿真选项](docs/images/controller-dialog.jpg) |
+| ![地面站主界面，含人工地平仪、电压显示和双摇杆](docs/images/controller-cockpit.jpg) | ![地面站设置面板，含连接自检、通信诊断和仿真选项](docs/images/controller-dialog.jpg) |
 
 ## 快速开始
 
@@ -37,7 +37,7 @@
 node controller/dev_server.mjs
 ```
 
-在电脑上打开 [http://localhost:5173](http://localhost:5173)。页面默认进入离线仿真，右上角齿轮可打开设置，体验低压、倾角和断流保护。
+在电脑上打开 [http://localhost:5173](http://localhost:5173)。页面默认进入离线仿真。点击右上角齿轮，可以模拟低压和大倾角，也可以在[通信演练](controller/README.md#离线通信演练)中分别中断控制帧、暂停遥测或丢弃 3 帧遥测。
 
 手机通过局域网 HTTP 可体验界面和仿真。实机 BLE 的连接方法见[地面站说明](controller/README.md)。当前 BLE 控制特征未配置操作者身份认证，仅限受控环境联调。
 

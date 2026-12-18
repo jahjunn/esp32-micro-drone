@@ -538,11 +538,44 @@ button:active:not(:disabled) { filter: brightness(.87); box-shadow: inset 0 2px 
 .segments button, .btn-mode { flex: 1; }
 .segments button { background: transparent; box-shadow: none; border-color: transparent; }
 .segments [aria-pressed="true"] { color: var(--amber); background: #37312a; border-color: #946937; }
-.connection-detail { color: var(--cyan); overflow-wrap: anywhere; }
-.gamepad-row, .diag-row, .sim-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.connection-detail { overflow-wrap: anywhere; }
+.gamepad-row, .diag-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .gamepad-row[hidden] { display: none; }
-.diag-row { justify-content: space-between; }
-.diag-row strong, .motor-col strong, .btn-mode, .btn-mini { color: var(--ink); }
+.diag-heading { justify-content: space-between; }
+.diag-heading strong, .motor-col strong, .btn-mode, .btn-mini { color: var(--ink); }
+.diag-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.diag-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.dialog-body [data-state="active"] { color: var(--green); }
+.dialog-body [data-state="sim"] { color: var(--cyan); }
+.dialog-body [data-state="warning"] { color: var(--amber); }
+.dialog-body [data-state="stale"] { color: var(--red); }
+.diag-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: #101317;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.diag-grid > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  padding: 6px 10px;
+}
+.telemetry-section .diag-grid > div:nth-child(even):not(.diag-time) { border-left: 1px solid var(--line); }
+.diag-grid dd { font-weight: 600; color: var(--ink); }
+.diag-grid dd.attention { color: var(--amber); }
+.preflight .diag-grid { grid-template-columns: minmax(0, 1fr); }
+.preflight .diag-grid > div { flex-wrap: nowrap; }
+.preflight dt { flex: none; }
+.preflight dd { text-align: right; overflow-wrap: anywhere; }
+.preflight .diag-grid > div + div, .diag-grid .diag-time { border-top: 1px solid var(--line); }
+.diag-grid .diag-time { grid-column: 1 / -1; }
+.diag-time dd { font-weight: 400; }
+.diag-time dd.stalled, #diag-rx-hz.stalled { color: var(--red); }
+.frame-details p { margin-top: 6px; }
 .motors-grid { display: grid; grid-template-columns: repeat(4, 1fr); }
 .motor-col { display: grid; justify-items: center; gap: 3px; font-size: 12px; }
 .motor-bar-wrap {
@@ -557,8 +590,23 @@ button:active:not(:disabled) { filter: brightness(.87); box-shadow: inset 0 2px 
 }
 .motor-bar { width: 100%; height: 0; background: linear-gradient(var(--cyan), #3579a1); }
 .btn-mini { padding: 0 10px; }
-.sim-toolbar { grid-column: 1 / -1; padding-top: 12px; border-top: 1px solid var(--line); }
-.sim-toolbar h3 { flex-basis: 100%; }
+.sim-toolbar { padding-top: 10px; border-top: 1px solid var(--line); }
+.sim-actions { display: flex; gap: 6px; margin-top: 6px; }
+.sim-actions button { flex: 1; padding-inline: 2px; }
+@media (min-width: 561px) {
+  .telemetry-section { grid-column: 2; grid-row: 1 / span 2; }
+  .sim-toolbar:not([hidden]) {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: auto 3fr 2fr;
+    align-items: center;
+    gap: 6px;
+  }
+  .sim-toolbar h3 { margin-right: 8px; }
+  .sim-toolbar .sim-actions { margin-top: 0; }
+}
+#sim-link-status { font-size: 12px; }
+#sim-link-status.running { color: var(--amber); }
 .frame-details summary { padding-block: 6px; }
 #hex-frame-view { display: block; font: 12px/1.6 Consolas, monospace; color: var(--cyan); }
 .alert-banner {
@@ -613,6 +661,7 @@ button:active:not(:disabled) { filter: brightness(.87); box-shadow: inset 0 2px 
   .readouts { gap: 6%; padding-inline: 4%; }
   .center-console { padding: 0; }
   .dialog-body { gap: 12px; padding: 12px; font-size: 12px; }
+  .diag-grid > div { padding: 5px 7px; }
 }
 @media (max-width: 640px) {
   .logo { display: none; }
@@ -628,10 +677,12 @@ button:active:not(:disabled) { filter: brightness(.87); box-shadow: inset 0 2px 
   .btn-arm { gap: 4px; font-size: 13px; }
   .euler-grid { font-size: 11px; }
 }
+@media (max-height: 600px) {
+  .dialog-body { padding-block: 10px; row-gap: 12px; }
+  .settings-section { gap: 6px; }
+}
 @media (max-height: 440px) {
   .dialog-header { padding-block: 5px; }
-  .dialog-body { padding-block: 10px; }
-  .settings-section { gap: 6px; }
 }
 @media (max-height: 360px) {
   :root { --readout: 44px; }
@@ -670,6 +721,7 @@ button:active:not(:disabled) { filter: brightness(.87); box-shadow: inset 0 2px 
 }
 @media (max-width: 560px) {
   .dialog-body { grid-template-columns: minmax(0, 1fr); }
+  .telemetry-section { grid-row: 2; }
   .dialog-header { padding-inline: 10px; }
   .dialog-title { font-size: 14px; }
   .alert-banner { top: 110px; }

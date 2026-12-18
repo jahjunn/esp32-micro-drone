@@ -96,14 +96,15 @@ CF-Drone 对照版本为 `83ebe613`。团队在开发混控抗饱和函数时将
     ├── dev_server.mjs              # 零依赖 Node.js 极速开发服务器
     ├── src/
     │   ├── protocol.ts             # 与 protocol.h 严格字节对齐的编码/解码与摇杆死区/Expo 数学库
-    │   ├── ble_adapter.ts          # Web/原生 BLE 适配与仿真入口
+    │   ├── ble_adapter.ts          # Web/原生 BLE 适配、通信诊断与仿真入口
     │   ├── joystick.ts             # Mode 2 多点触控虚拟摇杆 + 实体手柄 Gamepad 轮询
     │   ├── flight_logic.ts         # 坐标转换、输入安全与简化交互仿真
     │   └── main.ts                 # UI 绑定、安全联锁与遥测渲染
     └── test/
         ├── verify_protocol.mjs     # 协议、CRC 与摇杆曲线
         ├── verify_controller.mjs   # 输入、安全与异步生命周期
-        ├── verify_browser.py      # 浏览器交互与模拟 BLE，单独运行
+        ├── verify_ble.mjs          # 模拟 BLE 写入故障、遥测统计与会话切换
+        ├── verify_browser.py       # 浏览器交互与模拟 BLE，单独运行
         └── verify_server.mjs       # 开发服务器与目录边界
 ```
 
@@ -174,6 +175,12 @@ typedef enum {
   - `[2]` `seq`、`[3]` `state` (`FlightState_t`)、`[4..5]` `vbat_mv` (毫伏)
   - `[6..11]` `roll_deg10 / pitch_deg10 / yaw_deg10` (`0.1°` 精度 `int16_t`)
   - `[12..15]` `motor_pct[4]` (指令占空比 `0~100%`，无转速反馈)、`[16..17]` `loop_us` (控制环耗时微秒)、`[18]` `crc8`
+
+[连接自检](../controller/README.md#连接自检)与实际连接共用 [BLE 环境检查](../controller/src/ble_adapter.ts)。网页检查安全上下文和设备选择接口，原生 App 使用 Capacitor。检查失败时保留现有会话。收到有效遥测后，仪表、通信诊断和解锁判断共用同一接收时间戳。断开后保留的诊断记录不再参与解锁判断。
+
+[通信诊断](../controller/README.md#通信诊断)使用[板端遥测序号](../firmware/src/comm/ble_server.cpp)，与控制帧序号独立。首个有效帧建立基准。后续以 256 为模计算序号差，差值在 1 至 127 时前移基准并累计「差值减一」个缺口。其余差值无法可靠确定前进方向，保持原基准。按板端 20 Hz 目标，连续 6.4 秒以上未收到有效遥测时，下一帧重新建立基准，已有缺口计数保留。
+
+通过解码的遥测均计入接收统计，重复或迟到的帧不能放行或确认新解锁。地面站在长按开始和结束时复查联锁，等待确认时在发送和接收路径核对 1.5 秒截止时刻。飞控报告故障或同时报告上锁和非零电机指令时，地面站撤回待确认的请求。遥测帧没有回显控制帧序号，状态变化无法证明某一帧已送达。
 
 ---
 
