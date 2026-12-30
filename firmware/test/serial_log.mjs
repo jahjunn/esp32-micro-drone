@@ -38,6 +38,8 @@ function parseTiming(body) {
   }
   for (const key of required) if (!(key in row)) throw new Error(`missing ${key}`);
   if (row.ble > 1) throw new Error('invalid BLE flag');
+  if ('cal_accel_restarts' in row && (!('ctrl_stack_b' in row) || row.cal_accel_restarts > row.samples))
+    throw new Error('校准重采计数超出采样数或诊断字段截断');
   if (health.some(k => k in row)) {
     for (const k of health) if (!(k in row)) throw new Error(`missing ${k}`);
     if (voltage.reduce((n, k) => n + row[k], 0) > row.samples)
@@ -65,7 +67,7 @@ function observe(ranges, key, value, line) {
 export function analyzeLog(log, { inspect = false } = {}) {
   const issues = [];
   const timing = { windows: 0, elapsedMs: 0, ticks: 0, hz: null, peaks: zeroes(peaks),
-    peakLines: {}, faults: zeroes(faults), received: 0, healthWindows: 0,
+    peakLines: {}, faults: zeroes(faults), received: 0, healthWindows: 0, accelRestarts: null,
     stack: {}, voltage: zeroes(voltage) };
   const stat = { count: 0, states: zeroes(states), ranges: {}, disconnected: 0,
     calibrating: 0, last: null, newRxErrors: 0 };
@@ -78,8 +80,13 @@ export function analyzeLog(log, { inspect = false } = {}) {
   function recordTiming(row) {
     timing.windows++;
     if ((board?.includes(' build=') && !('ctrl_stack_b' in row)) ||
-        (previous && ('ctrl_stack_b' in previous) !== ('ctrl_stack_b' in row))) {
+        (previous && ['ctrl_stack_b', 'cal_accel_restarts'].some(k => (k in previous) !== (k in row)))) {
       issue('timing', '诊断字段与启动配置或上一窗口不符，检查日志截断或混用固件版本');
+    }
+    if ('cal_accel_restarts' in row) {
+      timing.accelRestarts = (timing.accelRestarts ?? 0) + row.cal_accel_restarts;
+      if (row.cal_accel_restarts) issue('calMotion',
+        `加速度波动导致校准重采 ${row.cal_accel_restarts} 次，检查机身是否静止及后续 cal=0`, inspect);
     }
     if ('ctrl_stack_b' in row) {
       timing.healthWindows++;

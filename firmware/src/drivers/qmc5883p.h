@@ -4,7 +4,7 @@
 #include <Wire.h>
 
 // ============================================================
-// QMC5883P 三轴磁力计驱动
+// QMC5883P 实验驱动，单传感器、单任务使用。未接入飞控闭环。
 //   - I²C 7 位地址：0x2C（写 0x58 / 读 0x59）
 //   - 注意：与 QMC5883L（0x0D）寄存器映射完全不同，
 //           不能套用 QMC5883L / HMC5883L 的库。
@@ -62,16 +62,17 @@ typedef enum {
     QMC5883P_MODE_CONTINUOUS = 0x03,
 } qmc5883p_mode_t;
 
-// 初始化（软复位 -> 校验 0x80 -> 配置 ±8G / 100Hz / OSR8 / 连续）
+// 先校验 ID 再软复位，等待 50 ms。默认 ±8G / 100Hz / OSR8 / Normal。
 bool qmc5883p_init(TwoWire &wire = Wire);
 
-// 单独配置量程 / ODR / OSR（默认连续模式，Set-Reset ON）
+// Normal 模式，Set-Reset ON。配置成功后由调用方轮询 data_ready 等待新数据。
 bool qmc5883p_configure(qmc5883p_range_t range,
                         qmc5883p_odr_t odr,
                         qmc5883p_osr_t osr,
                         TwoWire &wire = Wire);
 
 uint8_t qmc5883p_chip_id(TwoWire &wire = Wire);
+// 读状态寄存器会清除就绪与溢出位，一次成功轮询后取一次数据。
 bool    qmc5883p_data_ready(TwoWire &wire = Wire);
 
 // 原始值（int16，小端，2 的补码）

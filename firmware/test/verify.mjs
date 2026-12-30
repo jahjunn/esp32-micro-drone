@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { encodeControlFrame, readLocalControlFrame, decodeTelemetryFrame, FlightState,
-  UAV_BLE_DEVICE_NAME, UAV_BLE_SERVICE_UUID, UAV_BLE_CHAR_CTRL_UUID, UAV_BLE_CHAR_TELEM_UUID,
-} from '../../controller/src/protocol.ts';
-import { buildControlInput, QuadSimulator } from '../../controller/src/flight_logic.ts';
+import * as simLimits from '../../controller/src/flight_logic.ts';
+import * as protocol from '../../controller/src/protocol.ts';
 import { checkTiming } from './check_timing.mjs';
 
+const { encodeControlFrame, readLocalControlFrame, decodeTelemetryFrame, FlightState,
+  UAV_BLE_DEVICE_NAME, UAV_BLE_SERVICE_UUID, UAV_BLE_CHAR_CTRL_UUID, UAV_BLE_CHAR_TELEM_UUID,
+} = protocol;
+const { buildControlInput, QuadSimulator } = simLimits;
 const dir = import.meta.dirname;
 const output = resolve(dir, 'output');
 mkdirSync(output, { recursive: true });
@@ -28,6 +30,7 @@ for (const source of tests) {
 for (const [name, flags] of [['default', []], ['forward', ['-DMPU6050_MOUNT_CW_DEG=0']]]) {
   execFileSync(compile('test_drivers_' + name, ['-Ihost', ...flags, 'test_drivers.cpp',
     '../src/drivers/mpu6050.cpp', '../src/drivers/motor_out.cpp', '../src/drivers/vbat.cpp',
+    '../src/drivers/qmc5883p.cpp',
   ], true), { stdio: 'inherit' });
 }
 
@@ -84,6 +87,25 @@ for (let missed = 1; missed <= 26; ++missed) {
 add({ armed: false });
 add();
 const replay = compile('replay', ['host/replay.c']);
+const limits = execFileSync(replay, ['--limits'], { encoding: 'utf8' }).trim().split(/\r?\n/);
+assert.equal(new Set(limits.map(line => line.split(' ')[0])).size, 17, 'incomplete firmware settings dump');
+const mirrored = {
+  ...simLimits, ...protocol,
+  PROTOCOL_MAX_TILT_DEG: simLimits.CTRL_TILT_STANDARD_DEG,
+  PROTOCOL_MAX_YAW_RATE_DPS: simLimits.CTRL_YAW_RATE_DPS,
+  CTRL_LOOP_HZ: simLimits.SIM_LOOP_HZ * simLimits.SIM_TICKS_PER_STEP,
+  SAFETY_TILT_GRACE_TICKS: simLimits.SIM_TILT_GRACE_TICKS * simLimits.SIM_TICKS_PER_STEP,
+};
+for (const line of limits) {
+  const [key, value] = line.split(' ');
+  const expected = mirrored[key];
+  assert.ok(Number.isFinite(expected), 'missing simulator value for ' + key);
+  // Firmware tilt angles use float arithmetic, JS uses double precision.
+  const actual = Math.fround(Number(value));
+  const matches = key.endsWith('_RAD') ? Math.abs(actual - expected) < 1e-6 : actual === Math.fround(expected);
+  assert.ok(matches, `${key}: firmware=${actual}, ground station=${expected}`);
+}
+console.log(`[PASS] ${limits.length} firmware and simulator settings match`);
 const ids = execFileSync(replay, ['--ble-ids'], { encoding: 'utf8' }).trim().split(' ');
 assert.deepEqual(ids, [UAV_BLE_DEVICE_NAME, UAV_BLE_SERVICE_UUID, UAV_BLE_CHAR_CTRL_UUID, UAV_BLE_CHAR_TELEM_UUID],
   'BLE device name, service and characteristic UUIDs must match the firmware');

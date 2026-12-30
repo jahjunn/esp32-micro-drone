@@ -34,6 +34,7 @@
 // 陀螺仪开机静止校准参数
 #define CTRL_GYRO_CAL_SAMPLES     200U                           // 静止采样 200 拍（400Hz 下为 0.5 秒）
 #define CTRL_GYRO_CAL_MOTION_RAD  0.15f                          // 校准期间最大允许峰峰值 [rad/s]
+#define CTRL_ACCEL_CAL_SPAN_G     0.20f  // 仅用于开机静止检查的单轴峰峰值初值，待无桨实测复核
 // MPU-6050 specification §6.1: initial zero-rate tolerance per axis at 25 °C.
 #define CTRL_GYRO_CAL_MAX_BIAS    (20.0f * (float)M_PI / 180.0f)
 #define CTRL_IMU_FAILURE_SAMPLES 40U                            // 坏帧加一、好帧减一，连续 40 拍必停
@@ -51,6 +52,8 @@ typedef struct {
     uint16_t     cal_count;
     Vector3_t    cal_sum;
     Vector3_t    cal_accel_sum;   // 与静止陀螺窗口同步的 FRD 重力观测
+    Vector3_t    cal_accel_min, cal_accel_max;
+    bool         cal_accel_motion; // 仅在本拍因加计波动重启校准时置位
     Vector3_t    cal_min;
     Vector3_t    cal_max;
 
@@ -144,6 +147,7 @@ static inline void controller_init(FlightController_t *fc) {
     fc->gyro_bias.y     = 0.0f;
     fc->gyro_bias.z     = 0.0f;
     fc->gyro_calibrated = false;
+    fc->cal_accel_motion = false;
     fc->accel_lpf_primed = false;
     controller_reset_gyro_cal(fc);
 
@@ -190,6 +194,22 @@ static inline bool controller_gravity_valid(float norm_sq) {
            norm_sq < MAHONY_ACCEL_MAX_G * MAHONY_ACCEL_MAX_G;
 }
 
+// 只在校准期间调用。首拍覆盖前一窗口的极值，允许静止倾斜安装。
+static inline bool controller_cal_motion(Vector3_t v, bool first, Vector3_t *lo, Vector3_t *hi,
+                                         float max_span) {
+    if (first) {
+        *lo = *hi = v;
+        return false;
+    }
+    if (v.x < lo->x) lo->x = v.x;
+    if (v.y < lo->y) lo->y = v.y;
+    if (v.z < lo->z) lo->z = v.z;
+    if (v.x > hi->x) hi->x = v.x;
+    if (v.y > hi->y) hi->y = v.y;
+    if (v.z > hi->z) hi->z = v.z;
+    return hi->x - lo->x > max_span || hi->y - lo->y > max_span || hi->z - lo->z > max_span;
+}
+
 // 单独估计陀螺仪零偏，主控制环通过下方的 IMU 校准入口同步检查重力。
 // 返回值：true 表示已完成 200 拍静止校准，false 表示仍在采集中
 static inline bool controller_calibrate_gyro_sample(FlightController_t *fc, Vector3_t raw_gyro_frd) {
@@ -201,24 +221,10 @@ static inline bool controller_calibrate_gyro_sample(FlightController_t *fc, Vect
         return false;
     }
 
-    if (fc->cal_count == 0U) {
-        fc->cal_min = raw_gyro_frd;
-        fc->cal_max = raw_gyro_frd;
-    } else {
-        if (raw_gyro_frd.x < fc->cal_min.x) fc->cal_min.x = raw_gyro_frd.x;
-        if (raw_gyro_frd.y < fc->cal_min.y) fc->cal_min.y = raw_gyro_frd.y;
-        if (raw_gyro_frd.z < fc->cal_min.z) fc->cal_min.z = raw_gyro_frd.z;
-        if (raw_gyro_frd.x > fc->cal_max.x) fc->cal_max.x = raw_gyro_frd.x;
-        if (raw_gyro_frd.y > fc->cal_max.y) fc->cal_max.y = raw_gyro_frd.y;
-        if (raw_gyro_frd.z > fc->cal_max.z) fc->cal_max.z = raw_gyro_frd.z;
-
-        // 如果采样期间机身被明显晃动（任一轴峰峰值 > CTRL_GYRO_CAL_MOTION_RAD），丢弃重来！
-        if ((fc->cal_max.x - fc->cal_min.x) > CTRL_GYRO_CAL_MOTION_RAD ||
-            (fc->cal_max.y - fc->cal_min.y) > CTRL_GYRO_CAL_MOTION_RAD ||
-            (fc->cal_max.z - fc->cal_min.z) > CTRL_GYRO_CAL_MOTION_RAD) {
-            controller_reset_gyro_cal(fc);
-            return false;
-        }
+    if (controller_cal_motion(raw_gyro_frd, fc->cal_count == 0U, &fc->cal_min, &fc->cal_max,
+                              CTRL_GYRO_CAL_MOTION_RAD)) {
+        controller_reset_gyro_cal(fc);
+        return false;
     }
 
     fc->cal_sum.x += raw_gyro_frd.x;
@@ -243,6 +249,12 @@ static inline bool controller_calibrate_gyro_sample(FlightController_t *fc, Vect
 
 // 调用前已检查单拍重力窗。零偏和重力共用计数，运动、坏帧或均值异常均重置整个窗口。
 static inline void controller_calibrate_imu_sample(FlightController_t *fc, Vector3_t gyro, Vector3_t gravity) {
+    if (controller_cal_motion(gravity, fc->cal_count == 0U, &fc->cal_accel_min,
+                              &fc->cal_accel_max, CTRL_ACCEL_CAL_SPAN_G)) {
+        fc->cal_accel_motion = true;
+        controller_reset_gyro_cal(fc);
+        return;
+    }
     fc->cal_accel_sum.x += gravity.x;
     fc->cal_accel_sum.y += gravity.y;
     fc->cal_accel_sum.z += gravity.z;
@@ -319,6 +331,7 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
 
     // 【防线 2：如果陀螺仪尚未完成开机静止校准，仅采信有效陀螺帧喂入校准器并禁止解锁】
     bool calibrating = !fc->gyro_calibrated;
+    fc->cal_accel_motion = false;
     if (calibrating) {
         if (gyro_valid && gravity_valid) {
             controller_calibrate_imu_sample(fc, raw_gyro_frd, raw_accel_frd);

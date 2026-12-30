@@ -6,6 +6,29 @@
 #include "../../src/flight/controller.h"
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--limits") == 0) {
+        // Read the compiled values, including expressions and float rounding.
+#define LIMIT(name) printf(#name " %.9g\n", (double)(name))
+        LIMIT(SAFETY_ARM_MAX_THROTTLE);
+        LIMIT(SAFETY_VBAT_WARN_V);
+        LIMIT(SAFETY_VBAT_LAND_V);
+        LIMIT(CTRL_VBAT_MAX_V);
+        LIMIT(CTRL_VBAT_LPF_ALPHA);
+        LIMIT(CTRL_AUTH_FULL_THROTTLE);
+        LIMIT(MOTOR_IDLE_DEFAULT);
+        LIMIT(SAFETY_MAX_TILT_RAD);
+        LIMIT(SAFETY_TILT_RECOVER_OK_RAD);
+        LIMIT(SAFETY_EXTREME_TILT_RAD);
+        LIMIT(SAFETY_TILT_RECOVER_MAX_THROTTLE);
+        LIMIT(SAFETY_LAND_MAX_THROTTLE);
+        LIMIT(SAFETY_TIMEOUT_MS);
+        LIMIT(SAFETY_TILT_GRACE_TICKS);
+        LIMIT(CTRL_LOOP_HZ);
+        LIMIT(PROTOCOL_MAX_TILT_DEG);
+        LIMIT(PROTOCOL_MAX_YAW_RATE_DPS);
+#undef LIMIT
+        return ferror(stdout) ? 1 : 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--ble-ids") == 0) {
         printf("%s %s %s %s\n", UAV_BLE_DEVICE_NAME, UAV_BLE_SERVICE_UUID,
                UAV_BLE_CHAR_CTRL_UUID, UAV_BLE_CHAR_TELEM_UUID);

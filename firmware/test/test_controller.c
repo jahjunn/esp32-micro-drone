@@ -407,6 +407,49 @@ int main(void) {
     CHECK(!fc.gyro_calibrated && !fc.cal_count,
           "13g. Contradictory gravity observations cannot finish calibration");
 
+    // 只有平移扰动，没有角速度。每拍及均值都在重力窗内，仍不应作为静止数据。
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        controller_init(&fc);
+        for (unsigned n = 0; n < CTRL_GYRO_CAL_SAMPLES; ++n) {
+            Vector3_t a = flat_accel;
+            float offset = n % 2 ? 0.15f : -0.15f;
+            if (axis == 0) a.x += offset;
+            if (axis == 1) a.y += offset;
+            if (axis == 2) a.z += offset;
+            st = controller_step(&fc, zero_gyro, a, cmd_arm, 3.9f, 0, &motors);
+        }
+        CHECK(!fc.gyro_calibrated && !fc.cal_count && fc.cal_accel_motion && st == FLIGHT_STATE_LOCKED &&
+              motors.m1 == 0 && motors.m2 == 0 && motors.m3 == 0 && motors.m4 == 0,
+              "13h. Alternating acceleration with a plausible mean prevents calibration");
+        for (unsigned n = 1; n < CTRL_GYRO_CAL_SAMPLES; ++n)
+            controller_step(&fc, zero_gyro, table_tilt_accel, cmd_locked_cal, 3.9f, 0, &motors);
+        CHECK(!fc.gyro_calibrated && !fc.cal_accel_motion && fc.cal_count == CTRL_GYRO_CAL_SAMPLES - 1,
+              "13i. Restart requires an entire new stationary window");
+        controller_step(&fc, zero_gyro, table_tilt_accel, cmd_locked_cal, 3.9f, 0, &motors);
+        CHECK(fc.gyro_calibrated && fabsf(fc.attitude.roll - DEG2RAD(5)) < 1e-5f,
+              "13j. A steady tilted board calibrates with no samples from the discarded window");
+    }
+
+    controller_init(&fc);
+    for (unsigned n = 1; n < CTRL_GYRO_CAL_SAMPLES; ++n)
+        controller_step(&fc, zero_gyro, flat_accel, cmd_locked_cal, 3.9f, 0, &motors);
+    controller_step(&fc, zero_gyro, (Vector3_t){0, 0.201f, 1}, cmd_locked_cal, 3.9f, 0, &motors);
+    CHECK(fc.cal_accel_motion && !fc.gyro_calibrated && !fc.cal_count,
+          "13k. Motion on the last sample discards the whole calibration window");
+    for (unsigned n = 0; n < CTRL_GYRO_CAL_SAMPLES; ++n)
+        controller_step(&fc, zero_gyro, (Vector3_t){0, n % 2 ? 0.10f : -0.10f, 1},
+                        cmd_locked_cal, 3.9f, 0, &motors);
+    CHECK(fc.gyro_calibrated && !fc.cal_accel_motion && fabsf(fc.attitude.roll) < 1e-5f,
+          "13l. Peak-to-peak threshold is inclusive and rejected samples do not leak");
+
+    // 每拍模长约 0.503 g，峰峰值 0.18 g，只有均值 0.495 g 越界。
+    controller_init(&fc);
+    for (unsigned n = 0; n < CTRL_GYRO_CAL_SAMPLES; ++n)
+        controller_step(&fc, zero_gyro, (Vector3_t){0, n % 2 ? 0.09f : -0.09f, 0.495f},
+                        cmd_locked_cal, 3.9f, 0, &motors);
+    CHECK(!fc.gyro_calibrated && !fc.cal_count && !fc.cal_accel_motion,
+          "13m. Gravity mean is checked independently of single-sample and motion limits");
+
     // 14. ADC 零读数不能让历史正常电压永久掩盖采样断线或真实电压异常。
     controller_init(&fc);
     controller_set_gyro_bias(&fc, zero_gyro);

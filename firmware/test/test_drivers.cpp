@@ -4,6 +4,7 @@
 #include "../src/config.h"
 #include "../src/drivers/motor_out.h"
 #include "../src/drivers/mpu6050.h"
+#include "../src/drivers/qmc5883p.h"
 #include "../src/drivers/vbat.h"
 #include "../src/flight/controller.h"
 
@@ -32,7 +33,62 @@ void ledcWrite(uint8_t ch, uint32_t value) {
 }
 uint32_t analogReadMilliVolts(uint8_t pin) { return pin == 5 ? 1950 : 0; }
 
+static int check_magnetometer() {
+    TwoWire mag;
+    mag.device_address = 0x2c;
+    CHECK(!qmc5883p_init(mag) && mag.registers[0x0b] == 0, "reject wrong chip ID before resetting");
+    mag.registers[0x00] = 0x80;
+    CHECK(qmc5883p_init(mag), "QMC setup on its own bus");
+    int16_t xyz[] = {11, 22, 33};
+    mag.missing_byte = true;
+    CHECK(!qmc5883p_read_raw(xyz, mag) && xyz[0] == 11 && xyz[1] == 22 && xyz[2] == 33,
+          "QMC missing byte cannot become 0xff or change caller output");
+    mag.missing_byte = false;
+    mag.short_read = true;
+    CHECK(!qmc5883p_read_raw(xyz, mag), "QMC short read");
+    mag.short_read = false;
+    auto data = mag.registers + 1;
+    CHECK(!qmc5883p_read_raw(xyz, mag), "QMC all zero bus");
+    memset(data, 0xff, 6);
+    CHECK(!qmc5883p_read_raw(xyz, mag), "QMC all high bus");
+    data[5] = 0x7f;
+    CHECK(!qmc5883p_read_raw(xyz, mag) && xyz[0] == 11 && xyz[2] == 33,
+          "QMC overrange on last axis leaves all caller values unchanged");
+    const uint8_t sample[] = {0xa6, 0x0e, 0x5a, 0xf1, 0xff, 0x00};
+    memcpy(data, sample, sizeof(sample));
+    float field[3];
+    TwoWire other = mag;
+    CHECK(qmc5883p_chip_id(other) == 0x80 && !qmc5883p_read_gauss(field, other),
+          "probing another bus cannot inherit or redirect the verified scale");
+    CHECK(qmc5883p_read_gauss(field, mag) && field[0] == 1 && field[1] == -1 &&
+          fabsf(field[2] - 255.0f / 3750.0f) < 1e-6f, "QMC signed little endian, single 0xff valid");
+    mag.registers[0x09] = 3;
+    CHECK(!qmc5883p_data_ready(mag), "QMC overflow overrides ready");
+    mag.registers[0x09] = 1;
+    CHECK(qmc5883p_data_ready(mag), "QMC healthy ready flag");
+    float heading = -1;
+    CHECK(qmc5883p_read_heading_deg(&heading, mag) && fabsf(heading - 45) < 1e-4f,
+          "QMC heading from a known horizontal vector");
+    qmc5883p_set_hard_iron(1, -1, 0);
+    CHECK(!qmc5883p_read_heading_deg(&heading, mag), "zero horizontal projection has no heading");
+    qmc5883p_set_hard_iron(0, 0, 0);
+    CHECK(mag.registers[0x0a] == 0x09 && mag.registers[0x0b] == 0x08,
+          "QMC 100 Hz normal mode, OSR8, 8 G");
+    for (int reg = 0x0a; reg <= 0x0b; ++reg) {
+        mag.corrupt_reg = reg;
+        CHECK(!qmc5883p_init(mag), "QMC rejects incorrect config readback");
+        CHECK(!qmc5883p_read_gauss(field, mag), "QMC failed configuration cannot reuse stale scale");
+    }
+    mag.corrupt_reg = -1;
+    CHECK(qmc5883p_init(mag), "QMC reinitialization after fault");
+    CHECK(qmc5883p_configure(QMC5883P_RANGE_2G, QMC5883P_ODR_50HZ, QMC5883P_OSR_4, mag) &&
+          mag.registers[0x0a] == 0x15 && mag.registers[0x0b] == 0x0c &&
+          qmc5883p_read_gauss(field, mag) && field[0] == 0.25f, "QMC verified range takes effect");
+    return 0;
+}
+
 int main() {
+    CHECK(check_magnetometer() == 0, "experimental magnetometer isolated from flight loop");
     const uint8_t v9[] = {1, 2, 6, 4};
     for (fail_channel = 0; fail_channel < 4; ++fail_channel) {
         memset(low, 0, sizeof(low));
@@ -127,6 +183,6 @@ int main() {
                   "nose up corrects only pitch");
         }
     }
-    printf("[PASS] v9 PWM, ADC, MPU faults and tilt correction (mount %d deg)\n", MPU6050_MOUNT_CW_DEG);
+    printf("[PASS] v9 PWM, ADC, QMC and MPU faults, tilt correction (mount %d deg)\n", MPU6050_MOUNT_CW_DEG);
     return 0;
 }

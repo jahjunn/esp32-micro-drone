@@ -177,6 +177,7 @@ static void vControlTask(void *pvParameters) {
         // 7. 原子发布最新遥测快照给 Core0
         portENTER_CRITICAL(&s_telem_mux);
         vbat_record(&s_timing_window.vbat, s_fc.vbat_status);
+        if (s_fc.cal_accel_motion) s_timing_window.cal_accel_restarts++;
         s_telem_snap.state       = state;
         s_telem_snap.vbat_v      = s_fc.vbat_filtered;
         s_telem_snap.q0          = s_fc.ahrs.q0;
@@ -262,7 +263,7 @@ static void vCommTask(void *pvParameters) {
             Serial.printf("[TIMING] samples=%lu period_last_us=%lu period_max_us=%lu exec_max_us=%lu backlog_ticks=%lu wait_timeouts=%lu"
                           " overruns=%lu imu_errors=%lu adc_max_us=%lu imu_max_us=%lu control_max_us=%lu output_max_us=%lu"
                           " dt_clamps=%lu window=%lu uptime_ms=%lu ble=%u rx_ok=%lu"
-                          " ctrl_stack_b=%lu comm_stack_b=%lu vbat_zero=%lu vbat_high=%lu vbat_nonfinite=%lu\n",
+                          " cal_accel_restarts=%lu ctrl_stack_b=%lu comm_stack_b=%lu vbat_zero=%lu vbat_high=%lu vbat_nonfinite=%lu\n",
                           (unsigned long)timing.samples, (unsigned long)timing.last_period_us,
                           (unsigned long)timing.max_period_us, (unsigned long)timing.max_exec_us,
                           (unsigned long)timing.backlog_ticks, (unsigned long)timing.wait_timeouts,
@@ -272,6 +273,7 @@ static void vCommTask(void *pvParameters) {
                           (unsigned long)timing.dt_clamps, (unsigned long)++window_id,
                           (unsigned long)uptime, (unsigned)ble_stats.connected,
                           (unsigned long)ble_stats.rx_ok_count,
+                          (unsigned long)timing.cal_accel_restarts,
                           (unsigned long)ctrl_stack, (unsigned long)comm_stack,
                           (unsigned long)timing.vbat.nonpositive, (unsigned long)timing.vbat.high,
                           (unsigned long)timing.vbat.nonfinite);

@@ -11,7 +11,7 @@ const sample = readFileSync(file, 'utf8').trim();
 const inspect = log => analyzeLog(log, { inspect: true });
 const lines = sample.split(/\r?\n/);
 const board = lines.find(l => l.startsWith('[BOARD]'));
-const [first, last] = lines.filter(l => l.startsWith('[TIMING]')).map(l => l.split(' ctrl_stack_b=')[0]);
+const [first, last] = lines.filter(l => l.startsWith('[TIMING]')).map(l => l.split(' cal_accel_restarts=')[0]);
 const status = lines.at(-1);
 const startup = inspect(lines.map(l => `12:34:56.000 > \x1b[32m${l}\x1b[0m`).join('\r\n'));
 assert.equal(startup.failed, false);
@@ -25,6 +25,10 @@ assert.equal(startup.timing.peakLines.exec_max_us, 8);
 assert.equal(startup.timing.ticks, 800);
 assert.equal(startup.timing.received, 64);
 assert.equal(startup.timing.hz, 400);
+assert.equal(startup.timing.accelRestarts, 0);
+const shaken = inspect(sample.replace('cal_accel_restarts=0', 'cal_accel_restarts=3'));
+assert.equal(shaken.timing.accelRestarts, 3);
+assert.ok(!shaken.failed && shaken.issues.some(i => i.code === 'calMotion' && i.line === 8));
 assert.equal(startup.timing.stack.ctrl_stack_b.min, 1080);
 assert.equal(startup.timing.stack.comm_stack_b.min, 950);
 assert.equal(inspect(board.replace('RGB=38 IMU_CW=90', 'RGB=48 IMU_CW=0')).failed, false);
@@ -39,6 +43,7 @@ for (const build of ['N8', 'N16R8']) {
 const health = ' ctrl_stack_b=1100 comm_stack_b=830 vbat_zero=0 vbat_high=0 vbat_nonfinite=0';
 const rich = inspect([first + health, last + health.replace('1100', '990'), status].join('\n'));
 assert.equal(rich.failed, false);
+assert.equal(rich.timing.accelRestarts, null);
 assert.equal(rich.timing.stack.ctrl_stack_b.min, 990);
 assert.equal(rich.timing.stack.ctrl_stack_b.minLine, 2);
 assert.equal(rich.timing.stack.comm_stack_b.min, 830);
@@ -59,6 +64,9 @@ const bad = [
   [legacy + ' build=N4', 'board'],
   [board + '\n' + first, 'timing'],
   [first + health + '\n' + last, 'timing'],
+  [last + ' cal_accel_restarts=801' + health, 'timing'],
+  [last + ' cal_accel_restarts=0', 'timing'],
+  [first + health + '\n' + last + ' cal_accel_restarts=0' + health, 'timing'],
   [last + ' ctrl_stack_b=999', 'timing'],
   [last + health.replace('830', '0'), 'stack'],
   [last + health.replace('vbat_zero=0', 'vbat_zero=801'), 'timing'],
@@ -101,6 +109,8 @@ const recording = Array.from({ length: 301 }, (_, i) => last
 assert.equal(checkTiming(recording).hz, 400);
 const withHealth = recording.split('\n').map(line => line + health).join('\n');
 assert.equal(checkTiming(withHealth).hz, 400);
+assert.throws(() => checkTiming(withHealth.replaceAll(' ctrl_stack_b=', ' cal_accel_restarts=1 ctrl_stack_b=')),
+  /校准重采/);
 assert.throws(() => checkTiming(withHealth.replace('vbat_high=0', 'vbat_high=1')), /vbat_high/);
 assert.throws(() => checkTiming(initError + '\n' + recording), /line 1.*probe failed/);
 const finalStatus = status.replace('rx=64/0', 'rx=29900/0');

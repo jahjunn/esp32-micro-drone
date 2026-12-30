@@ -28,6 +28,7 @@ export const CTRL_TRIM_STEP_DEG = 0.2;
 export const MOTOR_IDLE_DEFAULT = 0.12;
 export const CTRL_AUTH_FULL_THROTTLE = 0.15;
 export const CTRL_VBAT_MAX_V = 4.50;
+export const CTRL_VBAT_LPF_ALPHA = 0.02;
 
 export const SAFETY_MAX_TILT_RAD = (60.0 * Math.PI) / 180.0;
 export const SAFETY_TILT_RECOVER_OK_RAD = (45.0 * Math.PI) / 180.0;
@@ -38,13 +39,14 @@ export const SAFETY_TIMEOUT_MS = 500;
 
 // 仿真引擎运行在 50Hz (20ms/拍)，对应固件 400Hz 下的 0.8 秒宽限期 (320 * 2.5ms = 800ms -> 40 拍 * 20ms)
 export const SIM_LOOP_HZ = 50;
+export const SIM_TICKS_PER_STEP = 8;
 export const SIM_TILT_GRACE_TICKS = 40;
 
 // 与固件一阶滤波的 float 运算一致，避免阈值附近双精度舍入改变锁存结果。
 function filterBatteryTick(previous: number, sample: number): number {
   if (previous <= Math.fround(0.1)) return sample;
   const delta = Math.fround(sample - previous);
-  const change = Math.fround(Math.fround(0.02) * delta);
+  const change = Math.fround(Math.fround(CTRL_VBAT_LPF_ALPHA) * delta);
   return Math.fround(previous + change);
 }
 
@@ -416,7 +418,7 @@ export class QuadSimulator {
     const sample = this.vbatV > 0 && this.vbatV <= CTRL_VBAT_MAX_V ? Math.fround(this.vbatV) : 0;
     const armVoltage = filterBatteryTick(this.filteredVbat, sample);
     this.filteredVbat = armVoltage;
-    for (let tick = 1; tick < 8; tick++) {
+    for (let tick = 1; tick < SIM_TICKS_PER_STEP; tick++) {
       this.filteredVbat = filterBatteryTick(this.filteredVbat, sample);
     }
 

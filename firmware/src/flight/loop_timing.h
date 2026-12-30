@@ -15,6 +15,7 @@ typedef struct {
     uint32_t wait_timeouts;
     uint32_t overruns;
     uint32_t imu_errors;
+    uint32_t cal_accel_restarts;
     uint32_t dt_clamps;
     uint32_t max_adc_us;
     uint32_t max_imu_us;
