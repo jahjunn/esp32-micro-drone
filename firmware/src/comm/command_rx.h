@@ -45,7 +45,10 @@ static inline bool command_rx_push(CommandRx_t *rx, ControlCommand_t cmd,
 static inline uint32_t command_rx_read(CommandRx_t *rx, ControlCommand_t *cmd, uint32_t now_ms) {
     uint32_t age = rx->valid ? now_ms - rx->last_ms : SAFETY_TIMEOUT_MS + 1U;
     if (age > SAFETY_TIMEOUT_MS) command_rx_reset(rx);
-    *cmd = rx->command;
-    rx->stop_pending = false;
+    // 仅读取包龄也要处理超时，但只有控制环实际取走指令才能确认停机。
+    if (cmd) {
+        *cmd = rx->command;
+        rx->stop_pending = false;
+    }
     return age;
 }

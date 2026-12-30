@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "../config.h"
+#include "voltage.h"
 
 // One serial reporting window. Durations use the raw clock, before flight dt clamping.
 typedef struct {
@@ -19,6 +20,7 @@ typedef struct {
     uint32_t max_imu_us;
     uint32_t max_control_us;
     uint32_t max_output_us;
+    VbatCounts_t vbat;
 } LoopTiming_t;
 
 static inline uint32_t timing_us(uint64_t elapsed_us) {

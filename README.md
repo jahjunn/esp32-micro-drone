@@ -37,7 +37,7 @@
 node controller/dev_server.mjs
 ```
 
-在电脑上打开 [http://localhost:5173](http://localhost:5173)。页面默认进入离线仿真。点击右上角齿轮，可以模拟低压和大倾角，也可以在[通信演练](controller/README.md#离线通信演练)中分别中断控制帧、暂停遥测或丢弃 3 帧遥测。
+在电脑上打开 [http://localhost:5173](http://localhost:5173)。页面默认进入离线仿真。点击右上角齿轮，可以模拟低压和大倾角，也可以在[通信演练](controller/README.md#离线通信演练)中中断控制帧、暂停遥测、冻结序号或丢弃 3 帧遥测。
 
 手机通过局域网 HTTP 可体验界面和仿真。实机 BLE 的连接方法见[地面站说明](controller/README.md)。当前 BLE 控制特征未配置操作者身份认证，仅限受控环境联调。
 

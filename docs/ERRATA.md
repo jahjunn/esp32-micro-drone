@@ -414,4 +414,4 @@ if ($LASTEXITCODE -eq 0) { & .\firmware\test\output\test_flight_scenarios.exe }
 
 - §9 的 v8 孔位和备料状态属于当时的评审基线。当前使用 v9，四个电机孔设计直径为 8.7 mm，装配与推力待测。
 - 当前 M3 使用 GPIO6。默认安装角为 90°。§8 中的 FLU 转 FRD 公式使用驱动补偿后的机体输入，完整映射见[安装说明](HARDWARE_PIN_AND_FIRMWARE_CHANGES.md)。
-- 固件的 IMU 连续无效判定采用 40 拍和累计实测周期 100 ms 两个条件，先达到者生效。控制任务与无线链路的超时独立判定，见[架构说明](ARCHITECTURE.md)。
+- IMU 保护保留 40 拍和 100 ms 两个条件。单个好帧只抵消一拍和最多 2.5 ms。以 400 Hz 重复注入 19 坏 1 好，第 44 拍锁存停机。控制任务与无线链路的超时独立判定，见[架构说明](ARCHITECTURE.md)。

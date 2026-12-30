@@ -103,6 +103,22 @@ class InterfaceTests(unittest.TestCase):
         self.assertIn("M3_PWM U32.6 GPIO6，固件 PIN_MOTOR_M3=3", errors)
         self.assertIn("VBAT_DIVIDER_RATIO=1.9", errors)
 
+    def test_calibrated_divider(self):
+        self.define("VBAT_DIVIDER_RATIO", "2.02f")
+        log = io.StringIO()
+        with redirect_stdout(log):
+            self.assertEqual(check(self.path, self.path), [])
+        self.assertRegex(log.getvalue(), r"\[提示\].*2\.02.*标称倍率 2")
+        for scale in ("1.50f", "2.1f", "NAN"):
+            with self.subTest(scale=scale):
+                self.define("VBAT_DIVIDER_RATIO", scale)
+                self.assertIn("VBAT_DIVIDER_RATIO", self.differences())
+
+    def test_board_label(self):
+        header = self.path / "src/config.h"
+        header.write_text(header.read_text(encoding="utf-8").replace('"N8"', '"N16R8"'), encoding="utf-8")
+        self.assertIn("-n8 UAV_BUILD_TARGET", self.differences())
+
     def test_divider_from_bom(self):
         self.edit_bom("R3", Designator="R4", Quantity=1)
         book = load_workbook(self.bom)

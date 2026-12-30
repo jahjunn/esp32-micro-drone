@@ -321,6 +321,47 @@ int main(void) {
     CHECK(st == FLIGHT_STATE_FAILSAFE && motors.m1 == 0 && motors.m2 == 0 &&
           motors.m3 == 0 && motors.m4 == 0, "12g. Slow bus fails at 100 ms before 40 invalid samples");
 
+    controller_init(&fc);
+    controller_set_gyro_bias(&fc, zero_gyro);
+    controller_step(&fc, zero_gyro, flat_accel, cmd_arm, 3.9f, 0, &motors);
+    unsigned first_fault = 0;
+    for (unsigned n = 1; n <= 200; ++n) {
+        bool good = n % 20 == 0;
+        st = controller_step(&fc, good ? zero_gyro : nan_vec, good ? flat_accel : nan_vec,
+                             cmd_hover, 3.9f, 0, &motors);
+        if (!first_fault && st == FLIGHT_STATE_FAILSAFE) first_fault = n;
+    }
+    CHECK(first_fault == 44 && st == FLIGHT_STATE_FAILSAFE && motors.m1 == 0 && motors.m2 == 0 &&
+          motors.m3 == 0 && motors.m4 == 0, "12h. 19 bad / 1 good latches a stop even on a good frame");
+    controller_init(&fc);
+    controller_set_gyro_bias(&fc, zero_gyro);
+    controller_step(&fc, zero_gyro, flat_accel, cmd_arm, 3.9f, 0, &motors);
+    for (unsigned n = 0; n < 1000; ++n) {
+        st = controller_step(&fc, n % 20 == 0 ? nan_vec : zero_gyro, flat_accel,
+                             cmd_hover, 3.9f, 0, &motors);
+    }
+    CHECK(st == FLIGHT_STATE_ARMED && !fc.invalid_imu_samples && !fc.invalid_imu_us,
+          "12i. Isolated dropouts do not accumulate indefinitely");
+    Vector3_t yaw_rate = {0, 0, 1};
+    for (int i = 0; i < 40; ++i)
+        controller_step(&fc, yaw_rate, flat_accel, cmd_hover, 3.9f, 0, &motors);
+    EulerAngle_t before, after;
+    mahony_to_euler(&fc.ahrs, &before);
+    float rate = fc.gyro_lpf[2].y1;
+    for (int i = 0; i < 2; ++i)
+        controller_step(&fc, nan_vec, nan_vec, cmd_hover, 3.9f, 0, &motors);
+    mahony_to_euler(&fc.ahrs, &after);
+    CHECK(rate > 0.99f && fc.gyro_lpf[2].y1 == rate &&
+          fabsf(after.yaw - before.yaw - rate * 2 * CTRL_DT) < 1e-5f,
+          "12j. Two lost samples preserve short yaw propagation without feeding the filter");
+    for (unsigned i = 2; i < CTRL_OUTER_DIVIDER; ++i)
+        controller_step(&fc, nan_vec, nan_vec, cmd_hover, 3.9f, 0, &motors);
+    mahony_to_euler(&fc.ahrs, &before);
+    for (int i = 0; i < 10; ++i)
+        controller_step(&fc, nan_vec, nan_vec, cmd_hover, 3.9f, 0, &motors);
+    mahony_to_euler(&fc.ahrs, &after);
+    CHECK(fabsf(after.yaw - before.yaw) < 1e-6f, "12k. Stale yaw rate is not extrapolated indefinitely");
+
     // 13. 校准必须由连续有效帧构成，坏帧不可拼接两段采样。
     controller_init(&fc);
     for (unsigned i = 0; i < CTRL_GYRO_CAL_SAMPLES - 1U; ++i) {
@@ -354,6 +395,18 @@ int main(void) {
     CHECK(fabsf(fc.accel_lpf[1].y1 - table_tilt_accel.y) < 1e-6f,
           "13e. First actual accelerometer sample primes LPF after a failed boot read");
 
+    controller_init(&fc);
+    for (unsigned n = 1; n < CTRL_GYRO_CAL_SAMPLES; ++n)
+        controller_step(&fc, zero_gyro, flat_accel, cmd_locked_cal, 3.9f, 0, &motors);
+    controller_step(&fc, zero_gyro, (Vector3_t){0, 0.10f, 1}, cmd_locked_cal, 3.9f, 0, &motors);
+    CHECK(fc.gyro_calibrated && fabsf(fc.attitude.roll - atanf(0.10f / CTRL_GYRO_CAL_SAMPLES)) < 1e-5f,
+          "13f. Startup gravity uses all 200 samples, not a tilted last sample");
+    controller_init(&fc);
+    for (unsigned n = 0; n < CTRL_GYRO_CAL_SAMPLES; ++n)
+        controller_step(&fc, zero_gyro, (Vector3_t){0, 0, n % 2 ? 1 : -1}, cmd_locked_cal, 3.9f, 0, &motors);
+    CHECK(!fc.gyro_calibrated && !fc.cal_count,
+          "13g. Contradictory gravity observations cannot finish calibration");
+
     // 14. ADC 零读数不能让历史正常电压永久掩盖采样断线或真实电压异常。
     controller_init(&fc);
     controller_set_gyro_bias(&fc, zero_gyro);
@@ -369,6 +422,27 @@ int main(void) {
     st = controller_step(&fc, zero_gyro, flat_accel, cmd_hover, 3.9f, 0U, &motors);
     CHECK(st == FLIGHT_STATE_LOWBAT_LAND,
           "14c. ADC recovery does not release low battery latch");
+
+    controller_init(&fc);
+    controller_set_gyro_bias(&fc, zero_gyro);
+    controller_step(&fc, zero_gyro, flat_accel, cmd_arm, 4.2f, 0, &motors);
+    unsigned land_at = 0;
+    for (unsigned n = 1; n <= 15; ++n) {
+        st = controller_step(&fc, zero_gyro, flat_accel, cmd_hover, 4.8f, 0, &motors);
+        if (n == 1) CHECK(st == FLIGHT_STATE_ARMED, "14d. A 4.8 V glitch does not latch landing from 4.2 V");
+        if (!land_at && st == FLIGHT_STATE_LOWBAT_LAND) land_at = n;
+    }
+    CHECK(land_at == 12 && fc.vbat_status == VBAT_SAMPLE_HIGH,
+          "14e. High ADC input remains identifiable at the filtered protection threshold");
+    st = controller_step(&fc, zero_gyro, flat_accel, cmd_hover, 4.2f, 0, &motors);
+    CHECK(st == FLIGHT_STATE_LOWBAT_LAND && fc.vbat_status == VBAT_SAMPLE_OK,
+          "14f. Diagnostic recovery does not clear landing");
+    VbatCounts_t counts = {0};
+    float raw[] = {0, -1, 3.0f, 4.50f, 4.51f, NAN, INFINITY};
+    for (unsigned i = 0; i < sizeof(raw) / sizeof(raw[0]); ++i)
+        vbat_record(&counts, vbat_classify(raw[i]));
+    CHECK(counts.nonpositive == 2 && counts.high == 1 && counts.nonfinite == 2,
+          "14g. Separate implausible ADC readings from plausible low voltage");
 
     printf("=================================================================\n");
     if (g_failures == 0) {

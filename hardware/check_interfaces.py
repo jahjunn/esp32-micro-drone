@@ -319,6 +319,9 @@ def check_firmware(firmware, mapping, rgb, bom, errors):
         env = ini[f"env:{name}"]
         flags = env["build_flags"].replace("${env.build_flags}", ini["env"]["build_flags"])
         defines = macros(firmware, re.sub(r"-D\s+", "-D", flags))
+        expected_build = "N8" if size == 8 else "N16R8"
+        if defines.get("UAV_BUILD_TARGET") != f'"{expected_build}"':
+            errors.append(f"{name} UAV_BUILD_TARGET 应为 {expected_build}")
         if (env.get("board", ini["env"]["board"]) != "esp32-s3-devkitc-1" or
                 env["board_upload.flash_size"] != f"{size}MB" or
                 env["board_build.partitions"] != f"default_{size}MB.csv" or
@@ -335,8 +338,12 @@ def check_firmware(firmware, mapping, rgb, bom, errors):
         if led in {g for _, g in mapping.values()}:
             errors.append(f"{name} PIN_STATUS_LED={led} 与接口冲突")
         scale = float(defines["VBAT_DIVIDER_RATIO"].rstrip("fF"))
-        if not math.isclose(scale, ratio, rel_tol=1e-6):
-            errors.append(f"{name} VBAT_DIVIDER_RATIO={scale}，R3/R4 标称倍率 {ratio:g}")
+        message = f"{name} VBAT_DIVIDER_RATIO={scale}，R3/R4 标称倍率 {ratio:g}"
+        # 与 [BOARD] 的三位小数一致。保留 1.900 负例，偏差达 5% 必须排查。
+        if not math.isfinite(scale) or not ratio * 0.95 < round(scale, 3) < ratio * 1.05:
+            errors.append(message)
+        elif not math.isclose(scale, ratio, rel_tol=1e-6):
+            print(f"[提示] {message}，请核对万用表校准记录")
         if int(defines["MPU6050_I2C_ADDR"], 0) != 0x68:
             errors.append(f"{name} P1.7 接地，v9 预期 MPU6050_I2C_ADDR=0x68")
         print(f"  {name} RGB={led} IMU_CW={defines['MPU6050_MOUNT_CW_DEG']} VBAT倍率={scale:g}")

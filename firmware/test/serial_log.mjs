@@ -2,21 +2,27 @@
 const states = ['LOCKED', 'ARMED', 'LOWBAT_WARN', 'LOWBAT_LAND', 'FAILSAFE'];
 const peaks = ['period_max_us', 'exec_max_us', 'adc_max_us', 'imu_max_us', 'control_max_us', 'output_max_us'];
 const faults = ['backlog_ticks', 'wait_timeouts', 'overruns', 'imu_errors', 'dt_clamps'];
+const stacks = ['ctrl_stack_b', 'comm_stack_b'];
+const voltage = ['vbat_zero', 'vbat_high', 'vbat_nonfinite'];
+const health = [...stacks, ...voltage];
 const required = ['window', 'uptime_ms', 'ble', 'rx_ok', 'samples', 'period_last_us', ...peaks, ...faults];
 const zeroes = keys => Object.fromEntries(keys.map(k => [k, 0]));
 const uint32 = n => Number.isInteger(n) && n >= 0 && n <= 0xffffffff;
 const validDelta = n => n > 0 && n < 0x80000000;
 
-// The boot banner is fixed, even for N8. Compare the reported build settings
-// against v9, without inferring the installed module or sensor orientation.
-function boardDifferences(body) {
-  const match = /^v9 M1\.\.4=(\d+),(\d+),(\d+),(\d+) SDA=(\d+) SCL=(\d+) IMU=(0x[\dA-F]+) VBAT=(\d+) ratio=(\d+\.\d+) RGB=(\d+) IMU_CW=(\d+)$/.exec(body);
+// Older banners always said N16R8. Only [BOARD] identifies the build, never the hardware.
+function boardDifferences(body, issue) {
+  const match = /^v9 M1\.\.4=(\d+),(\d+),(\d+),(\d+) SDA=(\d+) SCL=(\d+) IMU=(0x[\dA-F]+) VBAT=(\d+) ratio=(\d+\.\d+) RGB=(\d+) IMU_CW=(\d+)(?: build=(?:N8|N16R8))?$/.exec(body);
   if (!match) return ['[BOARD] 字段不完整或版本与 v9 不符'];
   const expected = { M1: [1], M2: [2], M3: [6], M4: [4], SDA: [8], SCL: [9],
     IMU: ['0x68'], VBAT: [5], ratio: [2], RGB: [38, 48], IMU_CW: [0, 90] };
   const differences = [];
   for (const [i, [key, options]] of Object.entries(expected).entries()) {
     const actual = match[i + 1];
+    if (key === 'ratio' && Number(actual) !== 2 && Number(actual) > 1.9 && Number(actual) < 2.1) {
+      issue('ratio', `ratio=${actual}，标称倍率 2.000，请核对万用表校准记录`, true);
+      continue;
+    }
     if (!options.some(value => Number(value) === Number(actual)))
       differences.push(`${key}=${actual}，v9 基准为 ${options.join(' 或 ')}`);
   }
@@ -32,6 +38,11 @@ function parseTiming(body) {
   }
   for (const key of required) if (!(key in row)) throw new Error(`missing ${key}`);
   if (row.ble > 1) throw new Error('invalid BLE flag');
+  if (health.some(k => k in row)) {
+    for (const k of health) if (!(k in row)) throw new Error(`missing ${k}`);
+    if (voltage.reduce((n, k) => n + row[k], 0) > row.samples)
+      throw new Error('电压异常次数超过采样数');
+  }
   return row;
 }
 
@@ -54,7 +65,8 @@ function observe(ranges, key, value, line) {
 export function analyzeLog(log, { inspect = false } = {}) {
   const issues = [];
   const timing = { windows: 0, elapsedMs: 0, ticks: 0, hz: null, peaks: zeroes(peaks),
-    peakLines: {}, faults: zeroes(faults), received: 0 };
+    peakLines: {}, faults: zeroes(faults), received: 0, healthWindows: 0,
+    stack: {}, voltage: zeroes(voltage) };
   const stat = { count: 0, states: zeroes(states), ranges: {}, disconnected: 0,
     calibrating: 0, last: null, newRxErrors: 0 };
   const init = [];
@@ -65,6 +77,21 @@ export function analyzeLog(log, { inspect = false } = {}) {
 
   function recordTiming(row) {
     timing.windows++;
+    if ((board?.includes(' build=') && !('ctrl_stack_b' in row)) ||
+        (previous && ('ctrl_stack_b' in previous) !== ('ctrl_stack_b' in row))) {
+      issue('timing', '诊断字段与启动配置或上一窗口不符，检查日志截断或混用固件版本');
+    }
+    if ('ctrl_stack_b' in row) {
+      timing.healthWindows++;
+      for (const key of stacks) {
+        observe(timing.stack, key, row[key], line);
+        if (!row[key] || row[key] > 4096) issue('stack', `${key}=${row[key]}，核查任务栈余量与构建配置`);
+      }
+      for (const key of voltage) {
+        timing.voltage[key] += row[key];
+        if (row[key]) issue(key, `${key}=${row[key]}，核对供电、ADC 和分压`, inspect && key === 'vbat_zero');
+      }
+    }
     for (const key of faults) {
       timing.faults[key] += row[key];
       if (row[key]) issue(key, `${key}=${row[key]}`);
@@ -158,7 +185,7 @@ export function analyzeLog(log, { inspect = false } = {}) {
         continuous = false;
       }
       board = body;
-      const differences = boardDifferences(body);
+      const differences = boardDifferences(body, issue);
       if (differences.length) issue('board', differences.join('。'));
     } else if (tag === 'INIT') {
       if (!body) issue('init', '[INIT] 内容缺失');

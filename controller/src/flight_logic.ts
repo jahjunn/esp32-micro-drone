@@ -278,7 +278,7 @@ export function evaluateLifecycleSafety(
         alertMessage = '页面即将离开，已触发紧急急停 (KILL)！';
         break;
       case 'gamepad-disconnect':
-        alertMessage = '实体手柄已断开连接，已触发安全急停并归零油门！';
+        alertMessage = '手柄输入中断，地面站已上锁并归零油门，已尝试急停。';
         break;
       case 'ble-disconnect':
         alertMessage = 'BLE 连接已断开，已强制上锁并归零油门！';

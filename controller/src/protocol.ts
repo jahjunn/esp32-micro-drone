@@ -73,6 +73,7 @@ export interface ControlInputState {
 export interface TelemetryState {
   seq: number;
   state: FlightState;
+  unknownState?: number; // 保留不兼容的原始码，联锁按 FAILSAFE 处理
   vbatV: number;          // 电池电压 (V)
   rollDeg: number;        // 横滚角 (deg)
   pitchDeg: number;       // 俯仰角 (deg)
@@ -171,6 +172,28 @@ export function readLocalControlFrame(frame: Uint8Array): ControlInputState {
   };
 }
 
+type TelemetrySample = Pick<TelemetryState, 'state' | 'vbatV' | 'rollDeg' | 'pitchDeg' | 'yawDeg'> &
+  { motors: [number, number, number, number] };
+
+// 对齐 protocol_pack_telemetry，输入角度为度，电机为归一化值，仿真没有实测 loop_us。
+export function encodeTelemetryFrame(sample: TelemetrySample, seq: number, loopUs = 0): Uint8Array {
+  const bytes = new Uint8Array(PROTOCOL_TELEM_FRAME_SIZE);
+  const view = new DataView(bytes.buffer);
+  const bounded = (x: number, min: number, max: number) =>
+    Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : 0;
+  bytes.set([0x55, 0xaa, seq, sample.state]);
+  view.setUint16(4, Math.round(bounded(sample.vbatV, 0, 65.5) * 1000), true);
+  for (const [i, angle] of [sample.rollDeg, sample.pitchDeg, sample.yawDeg].entries()) {
+    const value = bounded(angle * 10, -32768, 32767);
+    // C roundf 在负半整数处向远离零的方向舍入。
+    view.setInt16(6 + 2 * i, Math.sign(value) * Math.round(Math.abs(value)), true);
+  }
+  for (let i = 0; i < 4; i++) bytes[12 + i] = Math.round(bounded(sample.motors[i], 0, 1) * 100);
+  view.setUint16(16, bounded(loopUs, 0, 65535), true);
+  bytes[18] = protocolCrc8(bytes, 18);
+  return bytes;
+}
+
 /** 解码并校验飞控发回的 19 字节二进制遥测帧。 */
 export function decodeTelemetryFrame(raw: Uint8Array | DataView): TelemetryState | null {
   const bytes =
@@ -209,6 +232,7 @@ export function decodeTelemetryFrame(raw: Uint8Array | DataView): TelemetryState
   return {
     seq,
     state,
+    ...(bytes[3] > FlightState.FAILSAFE ? { unknownState: bytes[3] } : {}),
     vbatV: vbatMv / 1000.0,
     rollDeg: rollDeg10 / 10.0,
     pitchDeg: pitchDeg10 / 10.0,

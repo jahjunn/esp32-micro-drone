@@ -17,8 +17,7 @@ import {
   UAV_BLE_SERVICE_UUID,
   UAV_BLE_CHAR_CTRL_UUID,
   UAV_BLE_CHAR_TELEM_UUID,
-  PROTOCOL_TELEM_FRAME_SIZE,
-  protocolCrc8,
+  encodeTelemetryFrame,
   encodeControlFrame,
   readLocalControlFrame,
   decodeTelemetryFrame,
@@ -26,16 +25,19 @@ import {
 import { QuadSimulator, SAFETY_TIMEOUT_MS } from './flight_logic.ts';
 
 // 地面站的初始故障判据，待真机复核。与飞控的指令包龄保护独立。
+const NATIVE_INIT_TIMEOUT_MS = 30_000;
+const CONNECT_TIMEOUT_MS = 10_000;
 const WRITE_TIMEOUT_MS = 120;
 const MAX_CONSECUTIVE_FAILURES = 5;
 export const TELEMETRY_FRESH_MS = 500;
 const RATE_WINDOW_MS = 500;
-// 对应 firmware/src/config.h 的 TELEM_TASK_PERIOD_MS。静默半圈后无法判断序号方向。
-const SEQUENCE_REBASE_MS = 128 * 50;
+const CONTROL_PERIOD_MS = 20;
+const BOARD_TELEMETRY_PERIOD_MS = 50; // firmware/src/config.h TELEM_TASK_PERIOD_MS
 const SIM_LINK_INTERRUPTION_MS = 1500;
 
+type TimedSimFault = 'control' | 'telemetry' | 'freeze';
 type SimLinkFault =
-  | { kind: 'control' | 'telemetry'; untilMs: number }
+  | { kind: TimedSimFault; untilMs: number }
   | { kind: 'gap'; framesLeft: number };
 
 export type ConnectionMode = 'disconnected' | 'connecting' | 'ble-web' | 'ble-native' | 'simulator';
@@ -45,7 +47,7 @@ export interface BleAdapterCallbacks {
   onTelemetry: (telem: TelemetryState, sequenceAdvanced: boolean) => void;
   // BLE 仅在本地写入完成后回调。频率只统计周期帧，无法确认对端收包。
   onTxFrame: (frame: Uint8Array, txRateHz: number) => void;
-  onError: (msg: string) => void;
+  onError: (msg: string, phase: 'connect' | 'link') => void;
 }
 
 // 兼容 TS 5.0~5.8+ 的二进制写入缓冲类型，规避 TS 5.7+ Uint8Array<ArrayBufferLike> 与 BufferSource 的泛型冲突
@@ -69,6 +71,7 @@ interface WebBleGattServer {
 }
 
 interface WebBleDevice extends EventTarget {
+  id?: string;
   name?: string;
   gatt?: WebBleGattServer;
 }
@@ -109,22 +112,25 @@ class LinkDiagnostics {
   writeFailures = 0;
   lastTxMs: number | null = null;
   private lastRxMs: number | null = null;
+  private lastProgressMs: number | null = null;
   private lastSeq: number | null = null;
   private sequenceGaps = 0;
   private windowStartMs = 0;
   private intervals = 0;
   private rxHz: number | null = null;
 
-  receive(seq: number): boolean {
+  receive(seq: number, periodMs: number): boolean {
     const now = performance.now();
     const elapsed = this.lastRxMs === null ? Infinity : now - this.lastRxMs;
     // 8 位序号按半圈判断前进方向。重复或迟到帧不回退基准。
-    const delta = this.lastSeq === null || elapsed >= SEQUENCE_REBASE_MS
+    // 长时间静默后可重建基准，但仅收到同一序号仍不足以确认恢复。
+    const delta = this.lastSeq === null || (elapsed >= 128 * periodMs && seq !== this.lastSeq)
       ? 1 : (seq - this.lastSeq) & 0xff;
     const advanced = delta > 0 && delta < 128;
     if (advanced) {
       this.sequenceGaps += delta - 1;
       this.lastSeq = seq;
+      this.lastProgressMs = now;
     }
 
     this.lastRxMs = now;
@@ -144,19 +150,23 @@ class LinkDiagnostics {
     return advanced;
   }
 
-  isFresh(): boolean {
-    return this.lastRxMs !== null && performance.now() - this.lastRxMs <= TELEMETRY_FRESH_MS;
+  isFresh(now = performance.now()): boolean {
+    return this.lastProgressMs !== null && now - this.lastProgressMs <= TELEMETRY_FRESH_MS;
   }
 
   snapshot(active: boolean) {
-    const stale = this.lastRxMs !== null && !this.isFresh();
+    const now = performance.now();
+    const stale = active && this.lastRxMs !== null && now - this.lastRxMs > TELEMETRY_FRESH_MS;
+    const fresh = active && this.isFresh(now);
     return {
       rxHz: !active || stale ? 0 : this.rxHz,
       writeFailures: this.writeFailures,
       sequenceGaps: this.sequenceGaps,
       lastRxMs: this.lastRxMs,
       lastTxMs: this.lastTxMs,
-      stale: active && stale,
+      fresh,
+      stale,
+      sequenceStalled: active && this.lastRxMs !== null && !stale && !fresh,
     };
   }
 }
@@ -164,6 +174,8 @@ class LinkDiagnostics {
 export class UavBleController {
   private mode: ConnectionMode = 'disconnected';
   private connectionEpoch = 0; // 使已取消连接的异步结果失效
+  private cancelConnect?: () => void;
+  private connectDeadline?: { atMs: number; timer: ReturnType<typeof setTimeout>; message: string };
   private deviceName = '未连接';
   private callbacks: BleAdapterCallbacks;
   private diagnostics = new LinkDiagnostics();
@@ -235,7 +247,11 @@ export class UavBleController {
     this.interruptSimLink('telemetry');
   }
 
-  private interruptSimLink(kind: 'control' | 'telemetry'): void {
+  public freezeSimSequence(): void {
+    this.interruptSimLink('freeze');
+  }
+
+  private interruptSimLink(kind: TimedSimFault): void {
     if (this.mode !== 'simulator' || this.simLinkFault) return;
     this.simLinkFault = { kind, untilMs: performance.now() + SIM_LINK_INTERRUPTION_MS };
   }
@@ -273,27 +289,72 @@ export class UavBleController {
   public async connectBle(): Promise<void> {
     const env = checkBleEnvironment();
     if ('message' in env) {
-      this.callbacks.onError(`无法连接蓝牙。${env.message}。`);
+      this.callbacks.onError(`无法连接蓝牙。${env.message}。`, 'connect');
       return;
     }
     this.disconnect();
-    this.setMode('connecting', `正在搜索 ${UAV_BLE_DEVICE_NAME}...`);
     const epoch = this.connectionEpoch;
+    // 系统选择框和蓝牙栈不一定能中止。取消后立即释放调用方，迟到结果再按 epoch 隔离。
+    const cancelled = new Promise<void>(resolve => { this.cancelConnect = resolve; });
+    this.setMode('connecting', '正在连接飞控');
 
     try {
-      if (env.kind === 'native') {
-        await this.connectCapacitorNative(epoch);
-      } else {
-        await this.connectWebBluetooth(epoch, env.bluetooth);
-      }
+      if (!this.canContinueConnection(epoch)) return;
+      const connection = env.kind === 'native'
+        ? this.connectCapacitorNative(epoch)
+        : this.connectWebBluetooth(epoch, env.bluetooth);
+      await Promise.race([connection, cancelled]);
     } catch (err: unknown) {
-      if (epoch !== this.connectionEpoch) return;
-      this.disconnect();
+      if (!this.canContinueConnection(epoch)) return;
       const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('cancelled') && !msg.includes('User cancelled')) {
-        this.callbacks.onError(`蓝牙连接失败: ${msg}`);
-      }
+      // 只有设备选择阶段没有截止时刻。连接或订阅被系统取消仍须报告。
+      const pickerCancelled = !this.connectDeadline && /cancelled|canceled/i.test(msg);
+      this.disconnect();
+      if (!pickerCancelled) this.callbacks.onError(`蓝牙连接失败。${msg}`, 'connect');
+    } finally {
+      if (epoch === this.connectionEpoch) this.endConnectionWait();
     }
+  }
+
+  private startConnectionDeadline(epoch: number, ms: number, message: string): void {
+    this.clearConnectionDeadline();
+    this.connectDeadline = {
+      atMs: performance.now() + ms,
+      timer: globalThis.setTimeout(() => this.expireConnection(epoch), ms),
+      message,
+    };
+  }
+
+  private clearConnectionDeadline(): void {
+    clearTimeout(this.connectDeadline?.timer);
+    this.connectDeadline = undefined;
+  }
+
+  private expireConnection(epoch: number): void {
+    if (epoch !== this.connectionEpoch || this.mode !== 'connecting' || !this.connectDeadline) return;
+    const { message } = this.connectDeadline;
+    this.disconnect();
+    this.callbacks.onError(message, 'connect');
+  }
+
+  private canContinueConnection(epoch: number): boolean {
+    if (epoch !== this.connectionEpoch || this.mode !== 'connecting') return false;
+    // 页面恢复时，蓝牙回调可能先于已到期的定时器运行。
+    if (this.connectDeadline && performance.now() >= this.connectDeadline.atMs) {
+      this.expireConnection(epoch);
+      return false;
+    }
+    return true;
+  }
+
+  private endConnectionWait(): void {
+    this.clearConnectionDeadline();
+    this.cancelConnect?.();
+    this.cancelConnect = undefined;
+  }
+
+  private beginHandshake(epoch: number): void {
+    this.startConnectionDeadline(epoch, CONNECT_TIMEOUT_MS, '蓝牙连接超时。请检查飞控供电和蓝牙连接后重试。');
   }
 
   /**
@@ -311,6 +372,7 @@ export class UavBleController {
 
   private resetLink(): void {
     this.connectionEpoch++;
+    this.endConnectionWait();
     this.stop50HzLoop();
     this.simLinkFault = null;
     this.webListeners?.abort();
@@ -325,7 +387,7 @@ export class UavBleController {
     // 先使旧回调失效，主动断开时不误报异常断链。
     const { webDevice, capBle, capDeviceId } = this;
     this.resetLink();
-    if (webDevice?.gatt?.connected) {
+    if (webDevice?.gatt) {
       try {
         webDevice.gatt.disconnect();
       } catch {
@@ -390,9 +452,11 @@ export class UavBleController {
   }
 
   private onLinkLost(): void {
+    const connecting = this.mode === 'connecting';
     this.resetLink();
     this.setMode('disconnected', '连接已断开');
-    this.callbacks.onError('飞控蓝牙已断开。地面站已上锁，请确认电机已停。');
+    if (connecting) this.callbacks.onError('建立连接时蓝牙已断开，请检查设备后重试。', 'connect');
+    else this.callbacks.onError('飞控蓝牙已断开。地面站已上锁，请确认电机已停。', 'link');
   }
 
   private async connectWebBluetooth(epoch: number, navBle: WebBluetooth): Promise<void> {
@@ -400,12 +464,13 @@ export class UavBleController {
       filters: [{ services: [UAV_BLE_SERVICE_UUID] }, { namePrefix: 'UAV-' }],
       optionalServices: [UAV_BLE_SERVICE_UUID],
     });
-    if (epoch !== this.connectionEpoch) return;
+    if (!this.canContinueConnection(epoch)) return;
 
     if (!device.gatt) {
       throw new Error('未找到设备 GATT 服务接口。');
     }
 
+    this.beginHandshake(epoch);
     this.webDevice = device;
     // 浏览器可能在重连时复用同一个设备对象，断开时统一移除本轮监听器。
     this.webListeners = new AbortController();
@@ -416,19 +481,21 @@ export class UavBleController {
     }, { signal });
 
     const server = await device.gatt.connect();
-    if (epoch !== this.connectionEpoch) {
-      if (this.webDevice !== device && device.gatt.connected) device.gatt.disconnect();
+    if (!this.canContinueConnection(epoch)) {
+      // 重试可能拿到同一设备的新包装对象。只释放未被新会话使用的迟到连接。
+      const reused = this.webDevice === device || (device.id && this.webDevice?.id === device.id);
+      if (!reused && device.gatt.connected) device.gatt.disconnect();
       return;
     }
     const service = await server.getPrimaryService(UAV_BLE_SERVICE_UUID);
+    if (!this.canContinueConnection(epoch)) return;
     const ctrlChar = await service.getCharacteristic(UAV_BLE_CHAR_CTRL_UUID);
+    if (!this.canContinueConnection(epoch)) return;
     const telemChar = await service.getCharacteristic(UAV_BLE_CHAR_TELEM_UUID);
+    if (!this.canContinueConnection(epoch)) return;
 
     await telemChar.startNotifications();
-    if (epoch !== this.connectionEpoch) {
-      if (this.webDevice !== device && device.gatt.connected) device.gatt.disconnect();
-      return;
-    }
+    if (!this.canContinueConnection(epoch)) return;
     telemChar.addEventListener('characteristicvaluechanged', () => {
       if (epoch !== this.connectionEpoch || this.webDevice !== device) return;
       if (telemChar.value) this.receiveTelemetry(telemChar.value);
@@ -440,25 +507,29 @@ export class UavBleController {
   }
 
   private async connectCapacitorNative(epoch: number): Promise<void> {
+    this.startConnectionDeadline(epoch, NATIVE_INIT_TIMEOUT_MS, '蓝牙初始化超时。请检查系统权限后重试。');
     const { BleClient } = await import('@capacitor-community/bluetooth-le');
+    if (!this.canContinueConnection(epoch)) return;
     await BleClient.initialize();
-    if (epoch !== this.connectionEpoch) return;
+    if (!this.canContinueConnection(epoch)) return;
+    this.clearConnectionDeadline();
 
     const device = await BleClient.requestDevice({
       services: [UAV_BLE_SERVICE_UUID],
       namePrefix: 'UAV-',
     });
-    if (epoch !== this.connectionEpoch) return;
+    if (!this.canContinueConnection(epoch)) return;
 
+    this.beginHandshake(epoch);
     this.capBle = BleClient;
     this.capDeviceId = device.deviceId;
 
     await BleClient.connect(device.deviceId, () => {
       if (epoch !== this.connectionEpoch || this.capDeviceId !== device.deviceId) return;
       this.onLinkLost();
-    });
-    if (epoch !== this.connectionEpoch) {
-      if (this.capDeviceId !== device.deviceId) await BleClient.disconnect(device.deviceId);
+    }, { timeout: CONNECT_TIMEOUT_MS });
+    if (!this.canContinueConnection(epoch)) {
+      if (this.capDeviceId !== device.deviceId) void BleClient.disconnect(device.deviceId).catch(() => {});
       return;
     }
 
@@ -468,6 +539,7 @@ export class UavBleController {
     } catch {
       // iOS 端不支持主动设置 ConnectionPriority，安全忽略
     }
+    if (!this.canContinueConnection(epoch)) return;
 
     await BleClient.startNotifications(
       device.deviceId,
@@ -478,7 +550,7 @@ export class UavBleController {
         this.receiveTelemetry(value);
       }
     );
-    if (epoch !== this.connectionEpoch) return;
+    if (!this.canContinueConnection(epoch)) return;
 
     this.setMode('ble-native', device.name || UAV_BLE_DEVICE_NAME);
     this.start50HzLoop();
@@ -494,7 +566,7 @@ export class UavBleController {
     // 目标 20ms (50Hz)，繁忙时不补发过期杆量。
     this.txTimerId = globalThis.setInterval(() => {
       void this.tick50Hz();
-    }, 20);
+    }, CONTROL_PERIOD_MS);
   }
 
   private stop50HzLoop(): void {
@@ -556,7 +628,7 @@ export class UavBleController {
   private failLink(reason: string): void {
     // 先失效当前会话并触发界面的断链上锁，再报告错误。底层可能仍在处理旧写入。
     this.disconnect();
-    this.callbacks.onError(`${reason}。地面站已上锁并请求断开蓝牙，请确认电机已停。`);
+    this.callbacks.onError(`${reason}。地面站已上锁并请求断开蓝牙，请确认电机已停。`, 'link');
   }
 
   private async writeControlFrame(frame: Uint8Array, epoch: number): Promise<boolean> {
@@ -574,7 +646,7 @@ export class UavBleController {
       if (!written || timedOut) this.diagnostics.writeFailures++;
       else this.diagnostics.lastTxMs = now;
       if (timedOut) {
-        this.failLink('蓝牙写入超时');
+        this.failLink(this.killBurstActive ? '蓝牙写入超时，急停帧可能未送达' : '蓝牙写入超时');
         return false;
       }
       return written;
@@ -620,40 +692,25 @@ export class UavBleController {
     const simRes = this.sim.step(this.simLastCommand, false, now - this.simLastRxMs);
 
     // 丢弃上行通知时仍推进仿真和序号，下行控制与急停照常处理。
-    const seq = this.simSeq;
-    this.simSeq = (this.simSeq + 1) & 0xff;
+    // 冻结演练只重复序号，状态和 CRC 仍按本拍生成。
+    const freeze = this.simLinkFault?.kind === 'freeze';
+    const seq = freeze ? (this.simSeq - 1) & 0xff : this.simSeq;
+    if (!freeze) this.simSeq = (this.simSeq + 1) & 0xff;
     if (this.simLinkFault?.kind === 'telemetry') return;
     if (this.simLinkFault?.kind === 'gap') {
       this.simLinkFault.framesLeft--;
       return;
     }
 
-    // 打包 19 字节模拟遥测帧并复用真实解码通道验证
-    const telemBuf = new Uint8Array(PROTOCOL_TELEM_FRAME_SIZE);
-    const view = new DataView(telemBuf.buffer);
-    telemBuf[0] = 0x55;
-    telemBuf[1] = 0xaa;
-    telemBuf[2] = seq;
-    telemBuf[3] = simRes.state;
-    view.setUint16(4, Math.round(simRes.vbatV * 1000), true);
-    view.setInt16(6, Math.round(simRes.rollDeg * 10), true);
-    view.setInt16(8, Math.round(simRes.pitchDeg * 10), true);
-    view.setInt16(10, Math.round(simRes.yawDeg * 10), true);
-    telemBuf[12] = Math.round(simRes.motors[0] * 100);
-    telemBuf[13] = Math.round(simRes.motors[1] * 100);
-    telemBuf[14] = Math.round(simRes.motors[2] * 100);
-    telemBuf[15] = Math.round(simRes.motors[3] * 100);
-    view.setUint16(16, 0, true); // 离线仿真没有 ESP32 执行耗时
-    telemBuf[18] = protocolCrc8(telemBuf, PROTOCOL_TELEM_FRAME_SIZE - 1);
-
-    this.receiveTelemetry(telemBuf);
+    this.receiveTelemetry(encodeTelemetryFrame(simRes, seq));
   }
 
   private receiveTelemetry(raw: Uint8Array | DataView): void {
     if (!this.active) return;
     const decoded = decodeTelemetryFrame(raw);
     if (!decoded) return;
-    const advanced = this.diagnostics.receive(decoded.seq);
+    const period = this.mode === 'simulator' ? CONTROL_PERIOD_MS : BOARD_TELEMETRY_PERIOD_MS;
+    const advanced = this.diagnostics.receive(decoded.seq, period);
     this.callbacks.onTelemetry(decoded, advanced);
   }
 

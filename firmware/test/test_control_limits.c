@@ -60,10 +60,13 @@ int main(void) {
             if (fault == 2) mahony_align_gravity(&fc.ahrs, (Vector3_t){0, 0, -1});
             if (fault == 3) fc.ahrs.q0 = NAN;
             FlightState_t st = controller_step(&fc, zero, level, c, 3.2f, 0, &m);
+            float average = (m.m1 + m.m2 + m.m3 + m.m4) * 0.25f;
             if (fault == 0) {
+                CHECK(fabsf(average - 0.296f) < 1e-5f, "25 percent throttle yields 29.6 percent mean duty");
                 CHECK(st == FLIGHT_STATE_LOWBAT_LAND && fc.desired_rate.x == 0 &&
                       fc.desired_rate.y == 0 && fc.desired_rate.z == 0, "land overrides cached targets");
             } else if (fault == 1) {
+                CHECK(fabsf(average - 0.472f) < 1e-5f, "45 percent throttle yields 47.2 percent mean duty");
                 CHECK(st == FLIGHT_STATE_ARMED && fc.safety.high_tilt_ticks == 1 &&
                       fc.desired_rate.x < 0 && fc.desired_rate.y == 0 && fc.desired_rate.z == 0,
                       "tilt recovery counters roll immediately");

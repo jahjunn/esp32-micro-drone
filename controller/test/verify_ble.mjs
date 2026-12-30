@@ -26,6 +26,21 @@ function mockProperty(t, target, name, value) {
   });
 }
 
+let nativeMockId = 0;
+function installNative(t, client) {
+  mockProperty(t, globalThis, 'Capacitor', { isNativePlatform: () => true });
+  mockProperty(t, globalThis, 'mockClient', client);
+  // Dynamic imports are cached by URL. Keep each test's plugin instance separate.
+  const url = 'data:text/javascript,export const BleClient = globalThis.mockClient#' + nativeMockId++;
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      if (name !== '@capacitor-community/bluetooth-le') return next(name, context);
+      return { shortCircuit: true, url };
+    },
+  });
+  t.after(() => hooks.deregister());
+}
+
 async function setup(t, write, fallback = false) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
   t.mock.method(performance, 'now', () => Date.now());
@@ -112,6 +127,129 @@ test('BLE preflight never opens a picker and unsupported connections preserve si
   assert.deepEqual(ble.getDiagnostics(), saved);
 });
 
+test('the picker runs on click, waits for the user and can be abandoned before it returns', async t => {
+  const { ble, device, errors, attempts, ticks } = await setup(t, busy);
+  const picker = Promise.withResolvers();
+  const select = t.mock.method(navigator.bluetooth, 'requestDevice', () => picker.promise);
+  const connect = t.mock.method(device.gatt, 'connect');
+  let settled = false;
+  const result = ble.connectBle().then(() => { settled = true; });
+  assert.equal(select.mock.callCount(), 1, 'requestDevice must run in the click handler');
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.equal(ble.getMode(), 'connecting');
+  ble.disconnect();
+  await flush();
+  assert.ok(settled, 'cancel must release callers even if the picker is still open');
+  await result;
+  ble.startSimulator();
+  picker.resolve(device);
+  await ticks();
+  assert.equal(connect.mock.callCount(), 0);
+  assert.equal(ble.getMode(), 'simulator');
+  assert.equal(ble.hasFreshTelemetry(), true);
+  assert.equal(attempts.length, 0);
+  assert.deepEqual(errors, []);
+});
+
+test('only picker dismissal is silent, a cancelled GATT operation remains a connection error', async t => {
+  const { ble, device, errors } = await setup(t, busy);
+  const select = t.mock.method(navigator.bluetooth, 'requestDevice');
+  select.mock.mockImplementationOnce(async () => { throw new Error('User cancelled the chooser'); });
+  await ble.connectBle();
+  assert.equal(ble.getMode(), 'disconnected');
+  assert.deepEqual(errors, []);
+  t.mock.method(device.gatt, 'getPrimaryService', async () => { throw new Error('GATT operation cancelled'); });
+  await ble.connectBle();
+  assert.equal(ble.getMode(), 'disconnected');
+  assert.equal(device.gatt.connected, false);
+  t.mock.timers.tick(10_000);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /蓝牙连接失败.*GATT/);
+});
+
+test('stalled GATT times out once and a late connection cannot take over the simulator', async t => {
+  const { ble, device, ticks, attempts, errors } = await setup(t, busy);
+  const gate = Promise.withResolvers();
+  const gatt = device.gatt;
+  t.mock.method(gatt, 'connect', async () => {
+    await gate.promise;
+    gatt.connected = true;
+    return gatt;
+  });
+  const discovery = t.mock.method(gatt, 'getPrimaryService');
+  const result = ble.connectBle();
+  await flush();
+  t.mock.timers.tick(9999);
+  assert.equal(ble.getMode(), 'connecting');
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(ble.getMode(), 'disconnected');
+  await result;
+  assert.equal(getEventListeners(device, 'gattserverdisconnected').length, 0);
+  assert.equal(ble.getDiagnostics().writeFailures, 0);
+  assert.match(errors[0], /连接超时/);
+  ble.startSimulator();
+  gate.resolve();
+  await ticks();
+  assert.equal(ble.getMode(), 'simulator');
+  assert.equal(gatt.connected, false);
+  assert.equal(discovery.mock.callCount(), 0);
+  assert.equal(errors.length, 1);
+  assert.equal(attempts.length, 0);
+});
+
+test('discovery and notification setup share the connection deadline, even after a page suspension', async t => {
+  const { ble, device, telemetry, attempts, errors, notify, received } = await setup(t, busy);
+  const service = Promise.withResolvers();
+  const notifications = Promise.withResolvers();
+  t.mock.method(device.gatt, 'getPrimaryService', () => service.promise);
+  const subscribe = t.mock.method(telemetry, 'startNotifications', () => notifications.promise);
+  const result = ble.connectBle();
+  await flush();
+  t.mock.timers.tick(8000);
+  service.resolve(device.gatt);
+  await flush();
+  assert.equal(subscribe.mock.callCount(), 1);
+  t.mock.timers.setTime(10_000); // the success callback runs before the overdue timer
+  notifications.resolve();
+  await result;
+  assert.equal(ble.getMode(), 'disconnected');
+  assert.equal(device.gatt.connected, false);
+  assert.equal(getEventListeners(telemetry, 'characteristicvaluechanged').length, 0);
+  notify(1);
+  t.mock.timers.tick(10_000);
+  assert.equal(received.length, 0);
+  assert.equal(attempts.length, 0);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /连接超时/);
+});
+
+test('cancel during discovery cannot subscribe late or disconnect a retry on the same device', async t => {
+  const { ble, device, telemetry, errors, ticks, attempts, received, notify } = await setup(t, async () => {});
+  const service = Promise.withResolvers();
+  const discovery = t.mock.method(device.gatt, 'getPrimaryService');
+  discovery.mock.mockImplementationOnce(() => service.promise);
+  const subscribe = t.mock.method(telemetry, 'startNotifications');
+  const old = ble.connectBle();
+  await flush();
+  assert.equal(discovery.mock.callCount(), 1);
+  ble.disconnect();
+  assert.equal(device.gatt.connected, false);
+  await ble.connectBle();
+  service.resolve(device.gatt);
+  await old;
+  await ticks(2);
+  notify(42);
+  assert.equal(ble.getMode(), 'ble-web');
+  assert.equal(device.gatt.connected, true);
+  assert.equal(subscribe.mock.callCount(), 1);
+  assert.equal(getEventListeners(telemetry, 'characteristicvaluechanged').length, 1);
+  assert.deepEqual(received.map(frame => frame.seq), [42]);
+  assert.deepEqual(attempts.map(frame => frame[2]), [0, 1]);
+  assert.deepEqual(errors, []);
+});
+
 test('only valid telemetry advances the clock and gaps handle wrap, duplicates and late frames', async t => {
   const { ble, ticks, notify } = await setup(t, () => Promise.resolve());
   assert.equal(ble.hasFreshTelemetry(), false);
@@ -167,6 +305,51 @@ test('RX uses valid frame intervals, expires independently of TX and warms up ag
     notify(i);
   }
   assert.equal(ble.getDiagnostics().rxHz, 50);
+});
+
+test('duplicates and late frames keep RX live but cannot extend freshness or rebase a frozen stream', async t => {
+  const { ble, ticks, notify, received } = await setup(t, () => Promise.resolve());
+  notify(255);
+  for (let i = 1; i <= 330; i++) {
+    await ticks();
+    notify(i % 2 ? 255 : 254);
+    assert.equal(ble.hasFreshTelemetry(), i <= 25, `progress age ${20 * i} ms`);
+  }
+  assert.equal(received.length, 331); // Safety callbacks must still see old frames.
+  const diag = ble.getDiagnostics();
+  assert.equal(diag.stale, false);
+  assert.equal(diag.sequenceStalled, true);
+  assert.equal(diag.rxHz, 50);
+  assert.equal(diag.lastRxMs, 6600);
+  assert.equal(diag.lastTxMs, 6600);
+  notify(0, true);
+  assert.equal(ble.hasFreshTelemetry(), false);
+  await ticks(26);
+  assert.equal(ble.getDiagnostics().stale, true);
+  assert.equal(ble.getDiagnostics().sequenceStalled, false);
+  assert.equal(ble.getDiagnostics().rxHz, 0);
+  notify(255);
+  assert.equal(ble.getDiagnostics().sequenceStalled, true);
+  notify(0);
+  assert.equal(ble.hasFreshTelemetry(), true);
+  assert.equal(ble.getDiagnostics().sequenceStalled, false);
+  assert.equal(ble.getDiagnostics().sequenceGaps, 0);
+});
+
+test('a repeated sequence after long silence cannot by itself prove recovery', async t => {
+  const { ble, ticks, notify } = await setup(t, () => Promise.resolve());
+  notify(9);
+  await ticks(320);
+  notify(9);
+  assert.equal(ble.hasFreshTelemetry(), false);
+  notify(10);
+  assert.equal(ble.hasFreshTelemetry(), true);
+  assert.equal(ble.getDiagnostics().sequenceGaps, 0);
+  await ble.disconnect();
+  assert.equal(ble.getDiagnostics().sequenceStalled, false);
+  await ble.connectBle();
+  notify(10);
+  assert.equal(ble.hasFreshTelemetry(), true);
 });
 
 test('disconnect preserves diagnostics, simulation and reconnect each start a fresh session', async t => {
@@ -238,6 +421,24 @@ test('simulated telemetry pauses for 1500 ms without pausing commands or the sim
   assert.equal(ble.getDiagnostics().rxHz, 50);
   assert.equal(ble.getDiagnostics().sequenceGaps, 74);
   assert.deepEqual(errors, []);
+});
+
+test('simulated sequence freeze keeps sending notifications and resumes across wrap without gaps', async t => {
+  const { ble, ticks, received } = await setup(t, busy);
+  ble.startSimulator();
+  await ticks(256);
+  ble.freezeSimSequence();
+  ble.interruptSimTelemetry();
+  await ticks(74);
+  assert.equal(received.length, 330);
+  assert.ok(received.slice(255).every(frame => frame.seq === 255));
+  assert.equal(ble.getDiagnostics().sequenceStalled, true);
+  assert.equal(ble.getDiagnostics().rxHz, 50);
+  await ticks();
+  assert.equal(received.at(-1).seq, 0);
+  assert.equal(ble.getSimLinkFault(), null);
+  assert.equal(ble.hasFreshTelemetry(), true);
+  assert.equal(ble.getDiagnostics().sequenceGaps, 0);
 });
 
 test('simulated short loss skips exactly three notifications across wrap without going stale', async t => {
@@ -398,6 +599,20 @@ test('KILL bypasses a hung ordinary write, duplicate triggers coalesce, timeout 
   assert.equal(ble.getDiagnostics().writeFailures, 1);
 });
 
+test('busy KILL during a hung ordinary write reports unconfirmed stop on timeout', async t => {
+  const { ble, ticks, attempts, errors } = await setup(t,
+    frame => isKill(frame) ? busy() : new Promise(() => {}));
+  await ticks();
+  const burst = ble.sendEmergencyKillBurst();
+  await flush();
+  await ticks(6);
+  await burst;
+  assert.deepEqual(attempts.map(isKill), [false, true]);
+  assert.equal(ble.getMode(), 'disconnected');
+  assert.match(errors[0], /超时.*急停帧可能未送达/);
+  assert.equal(ble.getDiagnostics().writeFailures, 2);
+});
+
 test('busy GATT retries KILL after the ordinary write settles, suppressing its late UI update', async t => {
   const pending = Promise.withResolvers();
   const { ble, ticks, attempts, completed, errors } = await setup(t,
@@ -521,14 +736,92 @@ test('disconnect and reconnect invalidate both old timers and pending writes', a
   assert.equal(completed.at(-1).hz, 50);
 });
 
+test('native initialization has a separate deadline and cannot open a late picker', async t => {
+  const { ble, errors } = await setup(t, busy);
+  const init = Promise.withResolvers();
+  const picker = t.mock.fn();
+  const initialize = t.mock.fn(() => init.promise);
+  installNative(t, { initialize, requestDevice: picker });
+  const result = ble.connectBle();
+  await flush();
+  assert.equal(initialize.mock.callCount(), 1);
+  t.mock.timers.tick(30_000);
+  await flush();
+  assert.equal(ble.getMode(), 'disconnected');
+  await result;
+  assert.match(errors[0], /初始化超时/);
+  init.resolve();
+  await flush();
+  assert.equal(picker.mock.callCount(), 0);
+  assert.equal(errors.length, 1);
+});
+
+test('a timed-out native connection cannot break a retry to the same device ID', async t => {
+  const { ble, errors, ticks, completed } = await setup(t, busy);
+  const pending = Promise.withResolvers();
+  const connect = t.mock.fn(async () => {});
+  connect.mock.mockImplementationOnce(() => pending.promise);
+  const disconnect = t.mock.fn(async () => {});
+  const subscribe = t.mock.fn(async () => {});
+  installNative(t, {
+    async initialize() {},
+    async requestDevice() { return { deviceId: 'mock' }; },
+    connect, disconnect, startNotifications: subscribe,
+    async requestConnectionPriority() {},
+    async writeWithoutResponse() {},
+  });
+  const result = ble.connectBle();
+  await flush();
+  const [id, oldDisconnect, options] = connect.mock.calls[0].arguments;
+  assert.equal(options.timeout, 10_000);
+  t.mock.timers.tick(10_000);
+  await flush();
+  assert.equal(ble.getMode(), 'disconnected');
+  await result;
+  assert.equal(disconnect.mock.callCount(), 1);
+  assert.match(errors[0], /连接超时/);
+  await ble.connectBle();
+  pending.resolve();
+  oldDisconnect(id);
+  await ticks();
+  assert.equal(ble.getMode(), 'ble-native');
+  assert.equal(disconnect.mock.callCount(), 1);
+  assert.equal(subscribe.mock.callCount(), 1);
+  assert.equal(errors.length, 1);
+  assert.equal(completed.length, 1);
+});
+
+test('cancelling a stalled native priority request stops setup even if cleanup is stuck', async t => {
+  const { ble, errors } = await setup(t, busy);
+  const priority = Promise.withResolvers();
+  const subscribe = t.mock.fn();
+  const disconnect = t.mock.fn(() => new Promise(() => {}));
+  installNative(t, {
+    async initialize() {},
+    async requestDevice() { return { deviceId: 'mock' }; },
+    async connect() {},
+    requestConnectionPriority: () => priority.promise,
+    startNotifications: subscribe, disconnect,
+  });
+  const result = ble.connectBle();
+  await flush();
+  ble.disconnect();
+  await result;
+  assert.equal(disconnect.mock.callCount(), 1);
+  priority.reject(new Error('priority unavailable'));
+  await flush();
+  assert.equal(subscribe.mock.callCount(), 0);
+  assert.equal(ble.getMode(), 'disconnected');
+  assert.deepEqual(errors, []);
+});
+
 test('native path passes a plugin timeout and locks locally even if disconnect stalls', async t => {
   const { ble, ticks, completed, errors } = await setup(t, busy);
   globalThis.isSecureContext = false;
   navigator.bluetooth = undefined;
   const pluginCalls = [];
   let notify, onDisconnect;
-  mockProperty(t, globalThis, 'Capacitor', { isNativePlatform: () => true });
-  mockProperty(t, globalThis, 'mockClient', {
+  installNative(t, {
     async initialize() {},
     requestDevice: t.mock.fn(async () => ({ deviceId: 'mock' })),
     async connect(id, listener) { onDisconnect = listener; },
@@ -543,13 +836,6 @@ test('native path passes a plugin timeout and locks locally even if disconnect s
       return new Promise(() => {});
     },
   });
-  const hooks = registerHooks({
-    resolve(name, context, next) {
-      if (name !== '@capacitor-community/bluetooth-le') return next(name, context);
-      return { shortCircuit: true, url: 'data:text/javascript,export const BleClient = globalThis.mockClient' };
-    },
-  });
-  t.after(() => hooks.deregister());
   assert.equal(checkBleEnvironment().kind, 'native');
   assert.equal(globalThis.mockClient.requestDevice.mock.callCount(), 0);
   await ble.connectBle();

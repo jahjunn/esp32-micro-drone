@@ -123,12 +123,15 @@ const simLinkButtons = simLink.querySelectorAll('button');
 const simLinkHints = {
   control: '控制暂停 · 遥测继续',
   telemetry: '遥测暂停 · 控制继续',
+  freeze: '序号冻结 · 收发继续',
   gap: '正在跳过 3 帧遥测',
 };
 const alertBanner = document.getElementById('alert-banner')!;
 
 let alertTimeoutId: ReturnType<typeof setTimeout> | null = null;
-function showAlert(msg: string): void {
+let isConnectionAlert = false;
+function showAlert(msg: string, connectionError = false): void {
+  isConnectionAlert = connectionError;
   alertBanner.textContent = msg;
   alertBanner.style.display = 'block';
   if (alertTimeoutId !== null) clearTimeout(alertTimeoutId);
@@ -328,15 +331,18 @@ function motorCommandsZero(telem: TelemetryState): boolean {
   return telem.motorPct.every(value => value === 0);
 }
 
-function armBlockReason(fresh = bleController.hasFreshTelemetry()): string | null {
+function armBlockReason({ fresh, sequenceStalled } = bleController.getDiagnostics()): string | null {
   const mode = bleController.getMode();
   const telem = latestTelemetry;
   if (mode === 'connecting') return '正在连接飞控';
   if (mode === 'disconnected') return '连接飞控或开启仿真';
+  if (gamepadPoller.hasReadError) return '手柄读取异常 · 请检查连接';
   if (prevKillBtnPressed) return '先松开手柄急停键';
   if (!gamepadThrottleReady) return '先将手柄油门回中';
+  if (telem?.unknownState !== undefined) return `未知状态码 ${telem.unknownState} · 请核对协议`;
+  if (telem?.state === FlightState.FAILSAFE) return '飞控故障锁存 · 等待上锁确认';
+  if (sequenceStalled) return '遥测冻结 · 等待序号更新';
   if (!telem || !fresh) return '等待飞控遥测';
-  if (telem.state === FlightState.FAILSAFE) return '飞控故障锁存 · 等待上锁确认';
   if (telem.state !== FlightState.LOCKED) return '等待飞控上锁确认';
   if (!motorCommandsZero(telem)) return '已上锁但电机指令非零';
   if (!sequenceAdvanced) return '等待遥测序号更新';
@@ -349,9 +355,13 @@ function armBlockReason(fresh = bleController.hasFreshTelemetry()): string | nul
 
 function updateArmHint(): void {
   const pending = armRequest !== null;
-  const fresh = bleController.hasFreshTelemetry();
+  const diagnostics = bleController.getDiagnostics();
+  const { fresh, sequenceStalled } = diagnostics;
   const confirmed = isArmed && !pending && fresh && latestTelemetry?.state !== FlightState.FAILSAFE;
-  if (!fresh && !app.classList.contains('stale')) clearTelemetryDisplay();
+  if (!fresh && latestTelemetry) {
+    if (!app.classList.contains('stale')) clearTelemetryDisplay();
+    setText(flightStatePill, sequenceStalled ? '遥测冻结' : '遥测超时');
+  }
   if (settingsDialog.open) updateProfileAvailability();
   let hint: string;
   let label = '长按 解锁';
@@ -360,12 +370,13 @@ function updateArmHint(): void {
     label = pending ? '长按 取消解锁' : '长按 上锁';
     if (pending) {
       hint = '等待飞控确认 · 请保持机身静止';
-    } else if (!fresh) {
-      hint = '飞控遥测超时';
-      warning = true;
     } else if (latestTelemetry?.state === FlightState.FAILSAFE) {
       label = '长按 上锁复位';
-      hint = '飞控故障锁存 · 请确认停机';
+      hint = latestTelemetry.unknownState !== undefined
+        ? `未知状态码 ${latestTelemetry.unknownState} · 请确认停机` : '飞控故障锁存 · 请确认停机';
+      warning = true;
+    } else if (!fresh) {
+      hint = sequenceStalled ? '遥测冻结 · 等待序号更新' : '飞控遥测超时';
       warning = true;
     } else if (latestTelemetry?.state === FlightState.LOWBAT_LAND) {
       hint = '低压保护已锁存 · 油门已受限';
@@ -376,7 +387,7 @@ function updateArmHint(): void {
       warning = latestTelemetry?.state === FlightState.LOWBAT_WARN;
     }
   } else {
-    const block = armBlockReason(fresh);
+    const block = armBlockReason(diagnostics);
     warning = block !== null;
     hint = block ?? (isKillLatch ? '急停已锁存 · 长按重新解锁' : '保持机身静止 · 长按解锁');
   }
@@ -396,10 +407,10 @@ function updateArmHint(): void {
   // IMU 启动失败时固件持续报告 FAILSAFE，永远不会发 LOCKED。
   // 仅在本地已撤防且遥测确认四路停机时允许退出故障链路，解锁判断仍要求 LOCKED。
   const stoppedFault = latestTelemetry?.state === FlightState.FAILSAFE && motorCommandsZero(latestTelemetry);
-  const switchingBlocked = isArmed || bleController.getMode() === 'connecting' ||
-    (fresh && latestTelemetry?.state !== FlightState.LOCKED && !stoppedFault);
+  const switchingBlocked = isArmed ||
+    ((fresh || sequenceStalled) && latestTelemetry?.state !== FlightState.LOCKED && !stoppedFault);
   btnBleConnect.toggleAttribute('disabled', switchingBlocked);
-  btnSimToggle.toggleAttribute('disabled', switchingBlocked);
+  btnSimToggle.toggleAttribute('disabled', switchingBlocked || bleController.getMode() === 'connecting');
   const pressed = String(confirmed);
   if (btnArmToggle.getAttribute('aria-pressed') !== pressed) {
     btnArmToggle.setAttribute('aria-pressed', pressed);
@@ -480,7 +491,7 @@ function clearTelemetryDisplay(): void {
   app.classList.add('stale');
   vbatVal.textContent = '— V';
   vbatBox.className = 'metric-box';
-  flightStatePill.textContent = latestTelemetry ? '遥测超时' : '等待遥测';
+  flightStatePill.textContent = '等待遥测';
   flightStatePill.title = '';
   flightStatePill.className = 'state-pill state-warn';
   attRoll.textContent = attPitch.textContent = attYaw.textContent = '—';
@@ -509,7 +520,7 @@ function communicationTime(at: number | null, now: number): string {
 function updateSimLink(): void {
   const fault = bleController.getSimLinkFault();
   const running = fault !== null;
-  setText(simLinkStatus, running ? simLinkHints[fault] : '中断 1.5 秒后恢复');
+  setText(simLinkStatus, running ? simLinkHints[fault] : '演练后自动恢复');
   simLinkStatus.classList.toggle('running', running);
   for (const button of simLinkButtons) {
     if (button.disabled !== running) button.disabled = running;
@@ -538,7 +549,8 @@ function updateBleCheck(): void {
 function updateDiagnostics(): void {
   const mode = bleController.getMode();
   if (mode === 'simulator') updateSimLink();
-  const { rxHz, writeFailures, sequenceGaps, lastTxMs, lastRxMs, stale } = bleController.getDiagnostics();
+  const { rxHz, writeFailures, sequenceGaps, lastTxMs, lastRxMs, stale, sequenceStalled } = bleController.getDiagnostics();
+  const problem = stale ? '遥测超时' : sequenceStalled ? '遥测冻结' : null;
   const hasRecord = lastRxMs !== null || lastTxMs !== null || writeFailures > 0;
   const disconnected = mode === 'disconnected';
   let status = '等待遥测';
@@ -548,8 +560,8 @@ function updateDiagnostics(): void {
     if (hasRecord) status = simulatedDiagnostics ? '上次仿真' : '上次 BLE';
   } else if (mode === 'connecting') {
     status = '连接中';
-  } else if (stale) {
-    status = '遥测超时';
+  } else if (problem) {
+    status = problem;
     state = 'stale';
   } else if (simulatedDiagnostics) {
     status = '离线仿真';
@@ -565,9 +577,9 @@ function updateDiagnostics(): void {
   } else {
     const source = mode === 'simulator' ? '仿真' : 'BLE';
     const oldSequence = latestTelemetry && !sequenceAdvanced && latestTelemetry.state !== FlightState.FAILSAFE;
-    const reading = stale ? '遥测超时' : !latestTelemetry ? '等待首帧' : oldSequence ? '序号未更新'
-      : `${stateName(latestTelemetry.state)} · ${formatVoltage(latestTelemetry.vbatV)}`;
-    const tone = stale ? 'stale' : oldSequence ? 'warning' : mode === 'simulator' ? 'sim' : 'idle';
+    const reading = problem ?? (!latestTelemetry ? '等待首帧' : oldSequence ? '序号未更新'
+      : `${stateName(latestTelemetry.state)} · ${formatVoltage(latestTelemetry.vbatV)}`);
+    const tone = problem ? 'stale' : oldSequence ? 'warning' : mode === 'simulator' ? 'sim' : 'idle';
     setStatus(checkTelemetry, `${source} · ${reading}`, tone);
   }
   setText(diagRxHz, rxHz === null ? '—' : `${rxHz} Hz`);
@@ -575,7 +587,7 @@ function updateDiagnostics(): void {
   setText(diagGaps, lastRxMs === null ? '—' : `${sequenceGaps} 帧`);
   diagFailures.classList.toggle('attention', writeFailures > 0);
   diagGaps.classList.toggle('attention', sequenceGaps > 0);
-  diagRxHz.classList.toggle('stalled', stale);
+  diagRxHz.classList.toggle('stalled', !!problem);
   diagLastRx.classList.toggle('stalled', stale);
   const now = performance.now();
   setText(diagLastTx, communicationTime(lastTxMs, now));
@@ -585,6 +597,10 @@ function updateDiagnostics(): void {
 // ==================== 初始化 BLE 与仿真控制器 ====================
 const bleController = new UavBleController(getCurrentControlInput, {
   onModeChange: (mode: ConnectionMode, deviceName: string) => {
+    // 重试或改用仿真时只撤下旧连接提示，保留急停、失焦等安全告警。
+    if (isConnectionAlert && (mode === 'connecting' || mode === 'simulator')) {
+      alertBanner.style.display = 'none';
+    }
     latestTelemetry = null;
     sequenceAdvanced = false;
     clearTelemetryDisplay();
@@ -606,7 +622,7 @@ const bleController = new UavBleController(getCurrentControlInput, {
       connDot.classList.add('sim');
       bleLabel.textContent = '连接蓝牙';
     } else {
-      bleLabel.textContent = mode === 'connecting' ? '连接中…' : '连接蓝牙';
+      bleLabel.textContent = mode === 'connecting' ? '取消连接' : '连接蓝牙';
       flightStatePill.textContent = mode === 'connecting' ? '连接中' : '未连接';
       flightStatePill.className = 'state-pill state-locked';
       txHzVal.textContent = diagHz.textContent = '0 Hz';
@@ -620,10 +636,15 @@ const bleController = new UavBleController(getCurrentControlInput, {
   },
 
   onTelemetry: (telem, advanced) => {
-    latestTelemetry = telem;
     sequenceAdvanced = advanced;
-    if (app.classList.contains('stale')) app.classList.remove('stale');
     checkArmDeadline();
+    // 已知故障只能由前进的序号解除。迟到的上锁仍须撤销本地解锁位。
+    if (!advanced && latestTelemetry?.state === FlightState.FAILSAFE && telem.state !== FlightState.FAILSAFE) {
+      if (isArmed && telem.state === FlightState.LOCKED) setArmedState(false);
+      updateArmHint();
+      return;
+    }
+    latestTelemetry = telem;
     if (armRequest) {
       // 故障与矛盾读数立即撤回请求。重复或迟到帧不能确认解锁。
       if (telem.state === FlightState.FAILSAFE || (telem.state === FlightState.LOCKED && !motorCommandsZero(telem))) {
@@ -649,6 +670,13 @@ const bleController = new UavBleController(getCurrentControlInput, {
       }
       prevTelemState = telem.state;
     }
+
+    // 先处理上锁与故障，再决定是否显示读数。重复帧不能重新点亮过期仪表。
+    if (!bleController.hasFreshTelemetry()) {
+      updateArmHint();
+      return;
+    }
+    app.classList.remove('stale');
 
     // 1. 更新安全状态徽章
     const waitingOnSequence = armRequest && !advanced;
@@ -685,8 +713,9 @@ const bleController = new UavBleController(getCurrentControlInput, {
     setText(diagHz, txHzVal.textContent!);
   },
 
-  onError: (msg: string) => {
-    showAlert(msg);
+  onError: (msg, phase) => {
+    if (phase === 'connect' && bleController.getMode() === 'disconnected') connectionDetail.textContent = msg;
+    showAlert(msg, phase === 'connect');
   },
 });
 
@@ -864,10 +893,10 @@ btnThrMode.addEventListener('click', () => {
 btnBleConnect.addEventListener('click', () => {
   if (isArmed) return;
   const mode = bleController.getMode();
-  if (mode === 'ble-web' || mode === 'ble-native') {
+  if (mode === 'connecting' || mode === 'ble-web' || mode === 'ble-native') {
     bleController.disconnect();
   } else {
-    bleController.connectBle();
+    void bleController.connectBle();
   }
 });
 
@@ -889,6 +918,7 @@ document.getElementById('sim-crash-tilt')!.addEventListener('click', () => bleCo
 for (const [id, run] of [
   ['sim-control-loss', () => bleController.interruptSimControl()],
   ['sim-telemetry-loss', () => bleController.interruptSimTelemetry()],
+  ['sim-sequence-freeze', () => bleController.freezeSimSequence()],
   ['sim-telemetry-gap', () => bleController.skipSimTelemetryFrames()],
 ] as const) {
   document.getElementById(id)!.addEventListener('click', () => {
@@ -927,18 +957,18 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
 });
 
 // ==================== 物理游戏手柄 (Web Gamepad API) 接入 ====================
-new GamepadPoller(
-  (pad: Gamepad, dtSec: number) => {
+const gamepadPoller = new GamepadPoller(
+  (pad, dtSec) => {
     gamepadRow.hidden = false;
     setText(gamepadStatus, `手柄 · ${pad.id.slice(0, 16)}`);
 
     // 标准手柄映射：axes[0]=左X(Yaw), axes[1]=左Y(Throttle), axes[2]=右X(Roll), axes[3]=右Y(PitchForward)
-    const lx = applyAxisDeadzone(pad.axes[0] ?? 0, 0.05);
-    const rawLeftYUp = -(pad.axes[1] ?? 0); // 上推为正
-    const rx = applyAxisDeadzone(pad.axes[2] ?? 0, 0.05);
-    const ryForward = applyAxisDeadzone(-(pad.axes[3] ?? 0), 0.05);
+    const lx = applyAxisDeadzone(pad.axes[0], 0.05);
+    const rawLeftYUp = -pad.axes[1]; // 上推为正
+    const rx = applyAxisDeadzone(pad.axes[2], 0.05);
+    const ryForward = applyAxisDeadzone(-pad.axes[3], 0.05);
 
-    const killPressed = Boolean(pad.buttons[1]?.pressed);
+    const killPressed = pad.killPressed;
     const killEdge = killPressed && !prevKillBtnPressed;
     prevKillBtnPressed = killPressed;
     // 急停后不允许每帧轮询重新累积油门。直映模式仍须通过软接管。
@@ -958,7 +988,7 @@ new GamepadPoller(
 
     // 实体手柄保留 Mode 2。触屏操控优先，实体偏航回中时显式写入 0.0。
     if (!leftStick.isDragging()) {
-      leftStick.setYaw(heldYaw || rightStick.isDragging() ? 0 : lx);
+      leftStick.setYaw(heldYaw ? 0 : lx);
       if (gamepadThrMode === 'incremental') {
         const nextThr = computeIncrementalThrottle(leftStick.getY(), rawLeftYUp, dtSec, 0.08);
         leftStick.setThrottle(nextThr);

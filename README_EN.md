@@ -39,7 +39,7 @@ For offline simulation, all you need is Node.js 24. You can skip the npm install
 node controller/dev_server.mjs
 ```
 
-Open [http://localhost:5173](http://localhost:5173) on your computer. The page starts in offline simulation mode. Tap the gear icon in the upper right to simulate low voltage or excessive tilt. The [link exercises](controller/README.md#离线通信演练) let you interrupt commands, pause telemetry or drop three telemetry frames.
+Open [http://localhost:5173](http://localhost:5173) on your computer. The page starts in offline simulation mode. Tap the gear icon in the upper right to simulate low voltage or excessive tilt. The [link exercises](controller/README.md#离线通信演练) let you interrupt commands, pause telemetry, freeze the sequence number or drop three telemetry frames.
 
 On a phone, open the LAN address printed by the server to try the interface and simulator over HTTP. For a live BLE connection, follow the [ground station guide](controller/README.md). The BLE control characteristic currently accepts commands without operator authentication. Use it only in a controlled test environment.
 

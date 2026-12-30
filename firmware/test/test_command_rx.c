@@ -31,6 +31,8 @@ int main(void) {
     uint8_t seq;
     CHECK(protocol_parse_control((const uint8_t *)&pkt, sizeof(pkt), &cmd, &seq) == PROTOCOL_OK &&
           !cmd.armed && command_rx_push(&rx, cmd, seq, 560), "KILL overrides ARM");
+    CHECK(command_rx_read(&rx, NULL, 561) == 1 && rx.stop_pending,
+          "an age query cannot consume pending KILL");
     CHECK(!command_rx_push(&rx, arm, 90, 561), "pending KILL cannot be overwritten");
     CHECK(command_rx_read(&rx, &cmd, 562) == 2 && !cmd.armed, "KILL reaches control task");
     CHECK(command_rx_push(&rx, arm, 91, 580), "new arm after stop was consumed");
@@ -39,6 +41,11 @@ int main(void) {
           "out-of-order stop cuts thrust without clearing failsafe");
     command_rx_reset(&rx);
     CHECK(!command_rx_push(&rx, arm, 0, 600), "reconnection requires disarm");
+    CHECK(command_rx_push(&rx, stop, 1, 601), "resync before age-only timeout");
+    CHECK(command_rx_read(&rx, NULL, 1101) == 500 && rx.valid && rx.stop_pending,
+          "age-only timeout boundary preserves disarm");
+    CHECK(command_rx_read(&rx, NULL, 1102) == 501 && !rx.valid && !rx.stop_pending,
+          "age-only timeout invalidates expired commands");
     puts("[PASS] BLE command order, stop priority, timeout and rollover");
     return 0;
 }

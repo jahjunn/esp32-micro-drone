@@ -316,7 +316,7 @@ console.log('[PASS] 6. UavBleController headless lifecycle & 3-frame KILL burst 
 // 油门当前在底部 (normY = +1.0 → 0%)，手指落在任何位置、位移为 0 时油门必须保持不变
 let stick = applyStickDelta(0.0, 1.0, 0, 0, 100, false);
 assert.deepEqual(stick, { x: 0.0, y: 1.0 }, 'Touching anywhere with zero movement must not change throttle stick');
-// 向上拖 76px（满行程 2×0.38 的 100px 基准）→ normY = 0.24 → 油门 = (1-0.24)/2 = 38%
+// 测试半径 100px，向上拖 76px 占全行程 200px 的 38%，与界面半径比例无关。
 stick = applyStickDelta(0.0, 1.0, 0, -76, 100, false);
 assert.ok(Math.abs((1.0 - stick.y) * 0.5 - 0.38) < 1e-9, 'Throttle follows relative drag distance');
 // 已有 60% 油门（normY = -0.2）时重新落指：保持 60%，不会跳到手指绝对位置
@@ -356,7 +356,15 @@ const originalGlobals = new Map(['window', 'navigator', 'isSecureContext', 'requ
   .map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 const handlers = new Map();
 let nextFrame;
-let pads = [{ index: 0, connected: true }, { index: 1, connected: true }];
+const makePad = index => ({ index, id: 'test', connected: true, axes: [0, 0, 0, 0], buttons: [] });
+let pads = [makePad(0), makePad(1)];
+let denyRead = true;
+function runFrame(ts) {
+  const callback = nextFrame;
+  nextFrame = undefined; // RAF 是一次性的，必须由轮询器重新注册。
+  assert.ok(callback, 'Gamepad polling must remain scheduled');
+  callback(ts);
+}
 let poller;
 let raceBle;
 try {
@@ -365,22 +373,77 @@ try {
     removeEventListener: (name) => handlers.delete(name),
   };
   Object.defineProperty(globalThis, 'window', { value: fakeWindow, configurable: true });
-  Object.defineProperty(globalThis, 'navigator', { value: { getGamepads: () => pads }, configurable: true });
+  const getGamepads = () => {
+    if (denyRead) throw new DOMException('Access denied', 'SecurityError');
+    return pads;
+  };
+  Object.defineProperty(globalThis, 'navigator', { value: { getGamepads }, configurable: true });
   Object.defineProperty(globalThis, 'requestAnimationFrame', {
-    value: (callback) => { nextFrame = callback; return 1; }, configurable: true,
+    value: (callback) => {
+      assert.equal(nextFrame, undefined, 'Only one gamepad poll may be queued');
+      nextFrame = callback;
+      return 1;
+    }, configurable: true,
   });
-  Object.defineProperty(globalThis, 'cancelAnimationFrame', { value: () => {}, configurable: true });
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+    value: () => { nextFrame = undefined; }, configurable: true,
+  });
   let drops = 0;
   let activeIndex = null;
-  poller = new GamepadPoller((pad) => { activeIndex = pad.index; }, () => { drops++; });
-  nextFrame(0);
+  let lastDt;
+  poller = new GamepadPoller((pad, dt) => {
+    activeIndex = pad.index;
+    lastDt = dt;
+  }, () => { drops++; activeIndex = null; });
+  runFrame(0);
+  assert.equal(drops, 0, 'Unavailable Gamepad API must not interrupt touch-only control');
+  assert.equal(poller.hasReadError, false);
+  denyRead = false;
+  runFrame(16);
   assert.equal(activeIndex, 0);
   pads = [null, pads[1]];
-  nextFrame(16);
+  runFrame(32);
   assert.equal(drops, 1, 'Active gamepad loss triggers disarm even if another gamepad remains');
   assert.equal(activeIndex, 1);
   handlers.get('gamepaddisconnected')({ gamepad: pads[1] });
   assert.equal(drops, 2, 'Active gamepad disconnect event triggers disarm');
+  runFrame(48);
+  denyRead = true;
+  runFrame(64);
+  assert.equal(drops, 3, 'First read failure must immediately release the active pad');
+  assert.equal(activeIndex, null);
+  assert.equal(poller.hasReadError, true);
+  runFrame(80);
+  assert.equal(drops, 3, 'Repeated failures must not trigger repeated emergency bursts');
+  assert.equal(poller.hasReadError, true);
+  denyRead = false;
+  runFrame(5000);
+  assert.equal(activeIndex, 1);
+  assert.equal(lastDt, 0.016, 'Do not integrate throttle across a read outage');
+  assert.equal(poller.hasReadError, false);
+  pads[0] = { ...makePad(0), get axes() { throw new Error('Other controller unavailable'); } };
+  runFrame(5008);
+  assert.equal(activeIndex, 1, 'A broken second device must not interrupt the active pad');
+  pads[0] = makePad(0);
+  pads[1].axes[1] = NaN;
+  runFrame(5016);
+  assert.equal(drops, 4, 'Invalid throttle must not hold the last command');
+  assert.equal(activeIndex, null, 'Another pad must not take over an unreadable controller');
+  assert.equal(poller.hasReadError, true);
+  pads[1].axes = [0, 0, 0];
+  runFrame(5020);
+  assert.equal(poller.hasReadError, true, 'All four control axes must be present');
+  pads[1].axes = [0, 0, 0, -1.01];
+  runFrame(5024);
+  assert.equal(poller.hasReadError, true, 'Out-of-range data cannot clear a fault');
+  handlers.get('gamepaddisconnected')({ gamepad: pads[1] });
+  pads = [];
+  runFrame(5032);
+  assert.equal(drops, 4, 'A late disconnect event must not duplicate the fault');
+  assert.equal(poller.hasReadError, false);
+  poller.destroy();
+  assert.equal(nextFrame, undefined);
+  assert.equal(handlers.size, 0);
 
   let finishSelection;
   let gattConnects = 0;
@@ -409,5 +472,5 @@ try {
     else delete globalThis[key];
   }
 }
-console.log('[PASS] 9. Multiple-gamepad loss and cancelled BLE selection regression verified');
+console.log('[PASS] 9. Gamepad loss, read errors, recovery and cancelled BLE selection verified');
 console.log('===============================================================================================');

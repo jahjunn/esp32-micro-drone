@@ -9,6 +9,7 @@ import {
   protocolCrc8,
   applyDeadzoneAndExpo,
   encodeControlFrame,
+  encodeTelemetryFrame,
   readLocalControlFrame,
   decodeTelemetryFrame,
   formatHexFrame,
@@ -111,6 +112,24 @@ assert.equal(parsed.pitchDeg, -3.2);
 assert.equal(parsed.yawDeg, 120.0);
 assert.deepEqual(parsed.motorPct, [42, 45, 41, 44]);
 assert.equal(parsed.loopUs, 1120);
+const sample = { state: FlightState.ARMED, vbatV: 3.85, rollDeg: 5.5,
+  pitchDeg: -3.2, yawDeg: 120, motors: [0.42, 0.45, 0.41, 0.44] };
+assert.deepEqual(encodeTelemetryFrame(sample, 7, 1120), telemBuf);
+const saturated = decodeTelemetryFrame(encodeTelemetryFrame({
+  ...sample, vbatV: 66, rollDeg: -0.05, pitchDeg: -4000, yawDeg: 4000,
+  motors: [NaN, -1, 1.01, Infinity],
+}, 256, 70000));
+assert.deepEqual(saturated, { seq: 0, state: FlightState.ARMED, vbatV: 65.5, rollDeg: -0.1,
+  pitchDeg: -3276.8, yawDeg: 3276.7, motorPct: [0, 0, 100, 0], loopUs: 65535 });
+const invalid = decodeTelemetryFrame(encodeTelemetryFrame({ ...sample, vbatV: NaN, rollDeg: Infinity }, 1));
+assert.equal(invalid.vbatV, 0);
+assert.equal(invalid.rollDeg, 0);
+const incompatible = telemBuf.slice();
+incompatible[3] = 9;
+incompatible[18] = protocolCrc8(incompatible, 18);
+const anomaly = decodeTelemetryFrame(incompatible);
+assert.equal(anomaly.state, FlightState.FAILSAFE);
+assert.equal(anomaly.unknownState, 9);
 
 // 制造 1 bit 翻转，验证解码器拒绝损坏的遥测包
 telemBuf[6] ^= 0x01;

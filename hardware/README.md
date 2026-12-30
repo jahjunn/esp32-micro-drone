@@ -35,7 +35,7 @@ python -X utf8 hardware/check_interfaces.py
 | 原理图与 PCB 的网络 | 将原理图显式标记的网络按导线端点关联到符号脚，再和 PCB 的 `PAD_NET` 比较。若只改了其中一边，会列出两侧不同的引脚 |
 | U32 与固件 | 从 PCB 焊盘网络追到 U32 符号脚名，按两个环境的编译宏对比 4 路 PWM、SDA、SCL 和电压采样。例如 `M3_PWM U32.6 GPIO6，固件 PIN_MOTOR_M3=3` 表示固件仍用旧引脚。GPIO10/11 按预留网络核对 |
 | v9 网络 | 按[网络表](../docs/EDA_SCHEMATIC_GUIDE.md)检查四路栅极、下拉、漏极与续流路径，P1/P2 接口、升压和供电网络。内部网络按焊盘集合比对，允许自动编号变化 |
-| 电压与板型 | 按 BOM 的 `1 + R3 / R4` 计算标称倍率。实测校准值有意偏离时仍报告差异，需核对表读。按 U32 选型核对目标环境 RGB，检查两套环境的 Flash、分区和 PSRAM 宏 |
+| 电压与板型 | 按 BOM 的 `1 + R3 / R4` 计算标称倍率。校准偏差不足 5% 时提示核对表读，达到 5% 时按配置错误处理。核对 U32 对应的 RGB、两套环境的启动标识、Flash、分区及 PSRAM 宏 |
 
 退出码 `0` 表示所查项目一致，仍需查看板型提示。`1` 表示有差异，`2` 表示文件、格式或预处理异常。运行 `python -X utf8 hardware/test_interfaces.py -v` 可在临时副本中复测故障样例。[GitHub Actions](../.github/workflows/software.yml) 也会运行这两项检查。
 

@@ -51,7 +51,8 @@ int main() {
     motor_out_stop_all();
     for (auto d : duty) CHECK(d == 0, "stop all PWM");
     vbat_init();
-    CHECK(fabsf(vbat_read_volts() - 3.90f) < 1e-5f, "GPIO5 and default 1:1 divider");
+    CHECK(fabsf(vbat_read_volts() - 1.950f * VBAT_DIVIDER_RATIO) < 1e-5f,
+          "GPIO5 1950 mV with configured divider");
     CHECK(PIN_I2C_SDA == 8 && PIN_I2C_SCL == 9 && I2C_CLOCK_HZ == 400000, "v9 I2C");
     CHECK(!mpu6050_init(Wire, MPU6050_I2C_ADDR), "unknown device rejected");
     Wire.registers[0x75] = 0x68;

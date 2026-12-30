@@ -19,6 +19,7 @@
 #include "pid.h"
 #include "mixer.h"
 #include "safety.h"
+#include "voltage.h"
 
 // 控制环路频率与滤波参数定义
 #define CTRL_LOOP_HZ              400.0f                         // 名义主控制频率 [Hz]
@@ -27,7 +28,6 @@
 #define CTRL_GYRO_LPF_CUTOFF_HZ   80.0f                          // 陀螺仪二阶巴特沃斯截止频率 [Hz]
 #define CTRL_ACCEL_LPF_CUTOFF_HZ  40.0f                          // 加速度计二阶巴特沃斯截止频率 [Hz]
 #define CTRL_VBAT_LPF_ALPHA       0.02f                          // 电池电压一阶滤波系数 [无量纲]
-#define CTRL_VBAT_MAX_V           4.50f  // 1S 采样合理性上界，非充电或工作电压
 #define CTRL_MAX_MIX_THROTTLE     (1.0f - SAFETY_ARM_MAX_THROTTLE) // 0.95 [norm]：满油门保留 5% 差动余量，避免姿态控制失效
 #define CTRL_AUTH_FULL_THROTTLE   0.15f                          // [F-06] 油门自 5% 起线性渐入姿态力矩权限，15% 起给满 100% 差动权限
 
@@ -36,7 +36,7 @@
 #define CTRL_GYRO_CAL_MOTION_RAD  0.15f                          // 校准期间最大允许峰峰值 [rad/s]
 // MPU-6050 specification §6.1: initial zero-rate tolerance per axis at 25 °C.
 #define CTRL_GYRO_CAL_MAX_BIAS    (20.0f * (float)M_PI / 180.0f)
-#define CTRL_IMU_FAILURE_SAMPLES 40U                            // 连续 40 拍无效 IMU 数据触发锁存急停（名义 100ms）
+#define CTRL_IMU_FAILURE_SAMPLES 40U                            // 坏帧加一、好帧减一，连续 40 拍必停
 #define CTRL_IMU_FAILURE_US      100000U                        // 慢总线按实测周期累计，不受 PID dt 钳位影响
 
 typedef struct {
@@ -50,11 +50,13 @@ typedef struct {
     bool         gyro_calibrated;
     uint16_t     cal_count;
     Vector3_t    cal_sum;
+    Vector3_t    cal_accel_sum;   // 与静止陀螺窗口同步的 FRD 重力观测
     Vector3_t    cal_min;
     Vector3_t    cal_max;
 
     // 滤波后的安全电池电压 [V]
     float        vbat_filtered;
+    VbatSample_t vbat_status;    // 原始采样状态，独立于低压锁存
     bool         arm_rejected;    // 拒绝后必须收到新鲜上锁指令，禁止条件恢复时自行解锁
 
     // 四元数每拍更新。欧拉角缓存按外环节拍和状态切换刷新，逐拍读数用 mahony_to_euler。
@@ -77,13 +79,31 @@ typedef struct {
 
     // 节拍计数器
     uint32_t     tick;
-    uint16_t     invalid_imu_samples; // 连续无效完整 IMU 帧数（饱和计数）
+    uint16_t     invalid_imu_samples; // 尚未被有效采样抵消的坏帧数
     uint32_t     invalid_imu_us;
 } FlightController_t;
 
 static inline bool controller_imu_fault(const FlightController_t *fc) {
     return fc->invalid_imu_samples >= CTRL_IMU_FAILURE_SAMPLES ||
            fc->invalid_imu_us >= CTRL_IMU_FAILURE_US;
+}
+
+// 间歇好帧不能清空连续故障历史。慢总线按实际缺测时间累计，一拍健康样本
+// 最多抵消一个标称周期，不能用一次长阻塞把此前的缺测时间全部消掉。
+static inline void controller_track_imu(FlightController_t *fc, bool valid, float dt_sec) {
+    float elapsed = isfinite(dt_sec) && dt_sec > 0.0f ? dt_sec : CTRL_DT;
+    uint32_t us = elapsed >= CTRL_IMU_FAILURE_US * 1e-6f
+        ? CTRL_IMU_FAILURE_US : (uint32_t)(elapsed * 1e6f + 0.5f);
+    if (valid) {
+        if (fc->invalid_imu_samples) fc->invalid_imu_samples--;
+        const uint32_t nominal_us = (uint32_t)(CTRL_DT * 1e6f + 0.5f);
+        if (us > nominal_us) us = nominal_us;
+        fc->invalid_imu_us = fc->invalid_imu_us > us ? fc->invalid_imu_us - us : 0U;
+    } else {
+        if (fc->invalid_imu_samples < CTRL_IMU_FAILURE_SAMPLES) fc->invalid_imu_samples++;
+        fc->invalid_imu_us += us;
+        if (fc->invalid_imu_us > CTRL_IMU_FAILURE_US) fc->invalid_imu_us = CTRL_IMU_FAILURE_US;
+    }
 }
 
 // 内部辅助：检查三维向量是否全部为合法有限浮点数（防 NaN / Inf 污染滤波器）
@@ -110,6 +130,7 @@ static inline void controller_reset_gyro_cal(FlightController_t *fc) {
     fc->cal_sum.x = 0.0f;
     fc->cal_sum.y = 0.0f;
     fc->cal_sum.z = 0.0f;
+    fc->cal_accel_sum.x = fc->cal_accel_sum.y = fc->cal_accel_sum.z = 0.0f;
 }
 
 // 飞控总指挥初始化
@@ -127,6 +148,7 @@ static inline void controller_init(FlightController_t *fc) {
     controller_reset_gyro_cal(fc);
 
     fc->vbat_filtered   = 0.0f;
+    fc->vbat_status     = VBAT_SAMPLE_OK;
     fc->arm_rejected    = false;
 
     mahony_init(&fc->ahrs, 2.0f, 0.005f);
@@ -163,8 +185,12 @@ static inline bool controller_is_calibrating(const FlightController_t *fc) {
     return !fc->gyro_calibrated;
 }
 
-// 陀螺仪开机静止自动校准步进函数（带手抖峰峰值检测，抖动超限自动清零重采）
-// 输入：raw_gyro_frd [rad/s]
+static inline bool controller_gravity_valid(float norm_sq) {
+    return norm_sq > MAHONY_ACCEL_MIN_G * MAHONY_ACCEL_MIN_G &&
+           norm_sq < MAHONY_ACCEL_MAX_G * MAHONY_ACCEL_MAX_G;
+}
+
+// 单独估计陀螺仪零偏，主控制环通过下方的 IMU 校准入口同步检查重力。
 // 返回值：true 表示已完成 200 拍静止校准，false 表示仍在采集中
 static inline bool controller_calibrate_gyro_sample(FlightController_t *fc, Vector3_t raw_gyro_frd) {
     if (fc->gyro_calibrated) {
@@ -215,6 +241,29 @@ static inline bool controller_calibrate_gyro_sample(FlightController_t *fc, Vect
     return false;
 }
 
+// 调用前已检查单拍重力窗。零偏和重力共用计数，运动、坏帧或均值异常均重置整个窗口。
+static inline void controller_calibrate_imu_sample(FlightController_t *fc, Vector3_t gyro, Vector3_t gravity) {
+    fc->cal_accel_sum.x += gravity.x;
+    fc->cal_accel_sum.y += gravity.y;
+    fc->cal_accel_sum.z += gravity.z;
+    if (fc->cal_count + 1U < CTRL_GYRO_CAL_SAMPLES) {
+        controller_calibrate_gyro_sample(fc, gyro);
+        return;
+    }
+    const float inv_n = 1.0f / (float)CTRL_GYRO_CAL_SAMPLES;
+    Vector3_t g = {fc->cal_accel_sum.x * inv_n, fc->cal_accel_sum.y * inv_n, fc->cal_accel_sum.z * inv_n};
+    if (!controller_gravity_valid(g.x * g.x + g.y * g.y + g.z * g.z)) {
+        controller_reset_gyro_cal(fc);
+        return;
+    }
+    if (!controller_calibrate_gyro_sample(fc, gyro)) return;
+    mahony_align_gravity(&fc->ahrs, g);
+    biquad_reset_to(&fc->accel_lpf[0], g.x);
+    biquad_reset_to(&fc->accel_lpf[1], g.y);
+    biquad_reset_to(&fc->accel_lpf[2], g.z);
+    for (int i = 0; i < 3; ++i) biquad_reset_to(&fc->gyro_lpf[i], 0.0f);
+}
+
 // 机体 FLU -> FRD：驱动已补偿安装角。加计额外取反，输出供 Mahony 使用的重力观测 -f。
 // 因此 accel_frd 不是原始比力 f：静止平放为 {0,0,+1}，转换结果为 {-ax,+ay,+az}。
 //   - gyro_flu  / gyro_frd  : 角速度 [rad/s]
@@ -261,19 +310,8 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     float accel_norm_sq = raw_accel_frd.x * raw_accel_frd.x +
                           raw_accel_frd.y * raw_accel_frd.y +
                           raw_accel_frd.z * raw_accel_frd.z;
-    bool gravity_valid = accel_valid &&
-                         accel_norm_sq > MAHONY_ACCEL_MIN_G * MAHONY_ACCEL_MIN_G &&
-                         accel_norm_sq < MAHONY_ACCEL_MAX_G * MAHONY_ACCEL_MAX_G;
-    if (sample_valid) {
-        fc->invalid_imu_samples = 0U;
-        fc->invalid_imu_us = 0U;
-    } else if (!controller_imu_fault(fc)) {
-        fc->invalid_imu_samples++;
-        float elapsed = isfinite(dt_sec) && dt_sec > 0.0f ? dt_sec : CTRL_DT;
-        uint32_t elapsed_us = elapsed >= CTRL_IMU_FAILURE_US * 1e-6f
-            ? CTRL_IMU_FAILURE_US : (uint32_t)(elapsed * 1e6f + 0.5f);
-        fc->invalid_imu_us += elapsed_us;
-    }
+    bool gravity_valid = accel_valid && controller_gravity_valid(accel_norm_sq);
+    controller_track_imu(fc, sample_valid, dt_sec);
     // 禁止在 IMU 故障期间解锁；故障恢复也必须由飞手先上锁解除 FAILSAFE。
     if (controller_imu_fault(fc) && cmd.armed) {
         fc->safety.state = FLIGHT_STATE_FAILSAFE;
@@ -283,12 +321,7 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     bool calibrating = !fc->gyro_calibrated;
     if (calibrating) {
         if (gyro_valid && gravity_valid) {
-            if (controller_calibrate_gyro_sample(fc, raw_gyro_frd)) {
-                mahony_align_gravity(&fc->ahrs, raw_accel_frd);
-                for (int i = 0; i < 3; ++i) {
-                    biquad_reset_to(&fc->gyro_lpf[i], 0.0f);
-                }
-            }
+            controller_calibrate_imu_sample(fc, raw_gyro_frd, raw_accel_frd);
         } else {
             controller_reset_gyro_cal(fc);
         }
@@ -296,7 +329,8 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     // Gate arming on the current sample as well as the filtered attitude.
     // Leave the true command intact in FAILSAFE so a rejected arm cannot reset it.
     bool arm_requested = cmd.armed;
-    bool voltage_valid = isfinite(vbat_v) && vbat_v > 0.0f && vbat_v <= CTRL_VBAT_MAX_V;
+    fc->vbat_status = vbat_classify(vbat_v);
+    bool voltage_valid = fc->vbat_status == VBAT_SAMPLE_OK;
     if (!arm_requested && cmd_age_ms <= SAFETY_TIMEOUT_MS) {
         fc->arm_rejected = false;
     }
@@ -326,14 +360,16 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
 
     // 【步骤 1：扣除陀螺仪静态零偏，并分别过 80Hz (Gyro) 与 40Hz (Accel) 二阶巴特沃斯低通滤波器】
     // 缺测时冻结对应滤波器，不能用人为的零角速度制造 D 项尖峰。
-    Vector3_t gyro_filt = {0.0f, 0.0f, 0.0f};
+    Vector3_t gyro_filt = {fc->gyro_lpf[0].y1, fc->gyro_lpf[1].y1, fc->gyro_lpf[2].y1};
     Vector3_t accel_filt = {0.0f, 0.0f, 0.0f};
     if (gyro_valid) {
         gyro_filt.x = biquad_update(&fc->gyro_lpf[0], raw_gyro_frd.x - fc->gyro_bias.x);
         gyro_filt.y = biquad_update(&fc->gyro_lpf[1], raw_gyro_frd.y - fc->gyro_bias.y);
         gyro_filt.z = biquad_update(&fc->gyro_lpf[2], raw_gyro_frd.z - fc->gyro_bias.z);
     }
-    if (accel_valid) {
+    // 对齐拍的加计已纳入均值，不重复喂入最后一个样本。
+    bool aligned = calibrating && fc->gyro_calibrated;
+    if (accel_valid && !aligned) {
         accel_filt.x = biquad_update(&fc->accel_lpf[0], raw_accel_frd.x);
         accel_filt.y = biquad_update(&fc->accel_lpf[1], raw_accel_frd.y);
         accel_filt.z = biquad_update(&fc->accel_lpf[2], raw_accel_frd.z);
@@ -343,9 +379,12 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     // 地面上锁阶段用高增益 (Kp=10.0) 快速对齐桌面真实水平；解锁飞行后切回标准增益 (Kp=2.0) 抗加减速干扰
     // [F-02] 若本拍采样含 NaN (!sample_valid)，仅靠陀螺仪积分推演，绝不用替代加速度假水平拉偏姿态
     fc->ahrs.kp = (fc->safety.state == FLIGHT_STATE_LOCKED) ? 10.0f : 2.0f;
-    if (sample_valid) {
+    bool short_gap = fc->invalid_imu_samples <= CTRL_OUTER_DIVIDER &&
+                     fc->invalid_imu_us <= (uint32_t)(CTRL_OUTER_DIVIDER * CTRL_DT * 1e6f);
+    if (sample_valid && !aligned) {
         mahony_update_imu(&fc->ahrs, gyro_filt, accel_filt, dt);
-    } else {
+    } else if (!sample_valid && (gyro_valid || short_gap)) {
+        // 陀螺缺测时最多外推一个外环周期，之后暂停推算，直到重新取得真实角速度。
         mahony_update_gyro_only(&fc->ahrs, gyro_filt, dt);
     }
     // 【步骤 3：每拍直接用单位四元数检查倾角，安全保护不依赖分频后的欧拉角】
@@ -410,11 +449,6 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     // 偏航通道走角速度直通，每拍直接更新目标偏航角速度 [rad/s]
     fc->desired_rate.z = cmd.yaw_rate_target;
     // 失去陀螺时 P 项保持最近一次测量，冻结 I 项，恢复首拍不跨缺口求导。
-    if (!gyro_valid) {
-        gyro_filt.x = fc->gyro_lpf[0].y1;
-        gyro_filt.y = fc->gyro_lpf[1].y1;
-        gyro_filt.z = fc->gyro_lpf[2].y1;
-    }
     float rate_dt = gyro_valid ? dt : 0.0f;
 
     // 【步骤 6：内环 400Hz 角速度 PID 控制】

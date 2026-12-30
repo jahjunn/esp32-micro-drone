@@ -38,7 +38,8 @@ typedef struct {
 void ble_comm_init(const char *device_name);
 
 // 2. Core1 控制环调用：获取最新一帧遥控指令及该指令距离现在的年龄（毫秒）
-//    - 若从未收到过有效帧或 BLE 已断开，*out_cmd_age_ms 将返回 > SAFETY_TIMEOUT_MS (例如 99999)，
+//    - out_cmd 为空时仅查包龄，不消费待处理的停机帧。
+//    - 若从未收到过有效帧或 BLE 已断开，*out_cmd_age_ms 将返回 SAFETY_TIMEOUT_MS + 1，
 //      确保 safety_update() 严守锁定或切入 FAILSAFE。
 void ble_comm_get_command(ControlCommand_t *out_cmd, uint32_t *out_cmd_age_ms);
 

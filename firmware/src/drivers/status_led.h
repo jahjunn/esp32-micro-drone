@@ -6,7 +6,7 @@
 #include "../flight/safety.h"
 
 /*
- * 板载 WS2812 RGB 状态指示灯驱动 (GPIO48)
+ * 板载 WS2812 RGB 状态指示灯驱动 (PIN_STATUS_LED，GPIO38 或 GPIO48)
  *
  * 【灯语约定（建议 20Hz 在 Core0 刷新）】：
  *   - 红/黄快闪       ：MPU6050 硬件故障，停飞排查 I2C；

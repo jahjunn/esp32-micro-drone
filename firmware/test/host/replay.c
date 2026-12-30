@@ -11,6 +11,9 @@ int main(int argc, char **argv) {
                UAV_BLE_CHAR_CTRL_UUID, UAV_BLE_CHAR_TELEM_UUID);
         return 0;
     }
+    // Optional per-command mask, bit 0 is the earliest IMU tick of the interval.
+    bool inject_gaps = argc == 2 && strcmp(argv[1], "--imu-gaps") == 0;
+    if (argc != 1 && !inject_gaps) return 1;
     FlightController_t fc;
     CommandRx_t rx = {0};
     MotorOutput_t motors;
@@ -22,6 +25,8 @@ int main(int argc, char **argv) {
     uint32_t now = 0;
     unsigned mv;
     while (scanf("%u", &mv) == 1) {
+        unsigned gaps = 0;
+        if (inject_gaps && (scanf("%u", &gaps) != 1 || gaps > 255)) return 1;
         ControlCommand_t cmd;
         uint8_t seq;
         char first;
@@ -44,7 +49,10 @@ int main(int argc, char **argv) {
         }
         for (unsigned tick = 0; tick < 8; ++tick) {
             uint32_t age = command_rx_read(&rx, &cmd, now + tick * 5 / 2);
-            controller_step(&fc, zero, level, cmd, mv * 0.001f, age, &motors);
+            Vector3_t missing = {NAN, NAN, NAN};
+            bool lost = (gaps & (1U << tick)) != 0;
+            controller_step(&fc, lost ? missing : zero, lost ? missing : level,
+                            cmd, mv * 0.001f, age, &motors);
         }
         BleTelemetryPacket_t packet;
         EulerAngle_t attitude;

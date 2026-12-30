@@ -113,6 +113,39 @@ lines.forEach((hex, index) => {
 });
 for (const state of Object.values(FlightState))
   assert.ok(states.has(state), 'missing state ' + state);
+
+// Healthy radio, intermittent IMU. Keep sending ARM past recovery, then explicitly disarm.
+const drops = [];
+function addGap(armed, throttle, mask, state) {
+  const input = { armed, throttle, roll: 0, pitch: 0, yaw: 0, kill: false, halfRate: false };
+  const frame = encodeControlFrame(input, drops.length);
+  drops.push({ line: `3950 ${mask} ${Buffer.from(frame).toString('hex')}`, state });
+}
+addGap(false, 0, 0, FlightState.LOCKED);
+addGap(true, 0, 0, FlightState.ARMED);
+for (let start = 0; start < 200; start += 8) {
+  let mask = 0;
+  for (let tick = 0; tick < 8; tick++) {
+    if ((start + tick + 1) % 20 !== 0) mask |= 1 << tick;
+  }
+  // The 44th tick crosses the fault threshold in the sixth interval.
+  addGap(true, 0.4, mask, start < 40 ? FlightState.ARMED : FlightState.FAILSAFE);
+}
+for (let i = 0; i < 6; ++i) addGap(true, 0, 0, FlightState.FAILSAFE);
+addGap(false, 0, 0, FlightState.LOCKED);
+addGap(true, 0, 0, FlightState.ARMED);
+const injected = execFileSync(replay, ['--imu-gaps'], {
+  input: drops.map(d => d.line).join('\n') + '\n', encoding: 'utf8',
+}).trim().split(/\r?\n/);
+assert.equal(injected.length, drops.length);
+injected.forEach((hex, i) => {
+  const t = decodeTelemetryFrame(Buffer.from(hex, 'hex'));
+  assert.ok(t && t.seq === i && t.unknownState === undefined, 'invalid IMU replay frame ' + i);
+  assert.equal(t.state, drops[i].state, 'IMU replay state ' + i);
+  if (t.state === FlightState.ARMED) assert.ok(t.motorPct.every(m => m >= 12));
+  else assert.deepEqual(t.motorPct, [0, 0, 0, 0], 'stop on IMU loss ' + i);
+});
+console.log(`[PASS] ${injected.length} IMU dropout replay intervals, latch, disarm and rearm`);
 // Synthetic serial records exercise the parser only. They provide no board measurements.
 execFileSync(process.execPath, [resolve(dir, 'test_serial_log.mjs')], { stdio: 'inherit' });
 const records = Array.from({ length: 301 }, (_, i) =>

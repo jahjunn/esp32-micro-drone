@@ -36,7 +36,9 @@
 | --- | --- | --- |
 | 工程、BOM 与固件接口检查，记录退出码及板型提示 | | 待测 |
 | [连接自检](../controller/README.md#连接自检)，访问环境、蓝牙接口、设备名、首帧状态和解锁受阻原因（如有） | | 待测 |
-| 完整 `[BOARD]` 行，对照实物核对 RGB 与 IMU_CW | | 待测 |
+| 完整 `[BOARD]` 行，对照实物核对 build、RGB、IMU_CW 和倍率 | | 待测 |
+| 控制 / 通信最小剩余栈 ctrl_stack_b、comm_stack_b（字节），附日志行号 | | 待测 |
+| 供电方式、表读与 vbat_zero / vbat_high / vbat_nonfinite 合计，旧固件无此项填未采集 | | 待测 |
 | `[INIT]`、`[CAL]` 零偏 XYZ（rad/s）、`[STAT]` 的 st / cal | | 待测 |
 | 上锁姿态，分别记录右倾 Roll、抬头 Pitch、俯视顺时针 Yaw 的前后角度（°），均应短时增大 | | 待测 |
 | 真机 BLE，控制 13 B、遥测 19 B、有效 / 拒收计数变化 | | 待测 |

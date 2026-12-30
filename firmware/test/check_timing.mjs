@@ -47,6 +47,11 @@ function printSummary(report) {
       k.replace('_max_us', '') + '=' + n + (t.peakLines[k] ? `@L${t.peakLines[k]}` : ''));
     console.log('  峰值 (µs)', peaks.join('  '));
     console.log('  故障合计', Object.entries(t.faults).map(([k, n]) => `${k}=${n}`).join('  '));
+    if (t.healthWindows) {
+      console.log(`  最小剩余栈（字节，覆盖 ${t.healthWindows}/${t.windows} 窗口）`,
+        Object.entries(t.stack).map(([k, s]) => `${k}=${s.min}@L${s.minLine}`).join('  '));
+      console.log('  电压采样异常', Object.entries(t.voltage).map(([k, n]) => `${k}=${n}`).join('  '));
+    }
   }
   // Keep long recordings readable. JSON retains every occurrence.
   const groups = Map.groupBy(issues, i => i.severity + ':' + i.code + (i.code === 'firmware' ? i.message : ''));

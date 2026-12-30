@@ -124,12 +124,8 @@ void ble_comm_init(const char *device_name) {
 void ble_comm_get_command(ControlCommand_t *out_cmd, uint32_t *out_cmd_age_ms) {
     // [F-04] 必须在锁内取时，否则会下溢为 4.29e9 假失联
     portENTER_CRITICAL(&s_cmd_mux);
-    if (out_cmd != nullptr) {
-        uint32_t age = command_rx_read(&s_rx, out_cmd, millis());
-        if (out_cmd_age_ms != nullptr) *out_cmd_age_ms = age;
-    } else if (out_cmd_age_ms != nullptr) {
-        *out_cmd_age_ms = s_rx.valid ? (uint32_t)millis() - s_rx.last_ms : SAFETY_TIMEOUT_MS + 1U;
-    }
+    uint32_t age = command_rx_read(&s_rx, out_cmd, millis());
+    if (out_cmd_age_ms != nullptr) *out_cmd_age_ms = age;
     portEXIT_CRITICAL(&s_cmd_mux);
 }
 
@@ -149,6 +145,7 @@ bool ble_comm_send_telemetry(FlightState_t state,
     protocol_pack_telemetry(s_telem_seq++, state, vbat_v, att_rad, motors, loop_us, &pkt);
 
     s_pTelemChar->setValue((uint8_t *)&pkt, sizeof(BleTelemetryPacket_t));
+    // Arduino-ESP32 2.0.17 的 notify() 内部检查已挂载的 BLE2902 订阅位。
     s_pTelemChar->notify();
     return true;
 }

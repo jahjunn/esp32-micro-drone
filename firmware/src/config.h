@@ -1,12 +1,19 @@
 #pragma once
 
 /*
- * config.h —— ESP32-S3-N16R8 轻量四轴飞控硬件引脚与任务周期配置（对齐 docs/ARCHITECTURE.md §9.2）
+ * config.h —— ESP32-S3 N8 / N16R8 引脚与任务周期配置
  *
  * 【硬件红线注意】：
- *   - GPIO26~32 被 16MB Quad Flash 占用、GPIO35~37 被 8MB OPI PSRAM 占用，严禁复用；
+ *   - 两套环境均保留 GPIO26~32 和 GPIO35~37，避免与 Flash 或 N16R8 的 OPI PSRAM 冲突；
  *   - GPIO19/20 为原生 USB D-/D+，GPIO43/44 为 UART0，严禁用于电机 PWM。
  */
+
+// 只标识本项目的编译配置，不能据此判断实物型号或板载灯引脚。
+#ifdef BOARD_HAS_PSRAM
+#define UAV_BUILD_TARGET "N16R8"
+#else
+#define UAV_BUILD_TARGET "N8"
+#endif
 
 // ==================== 1. 电机 PWM 引脚与 LEDC 参数 (Low-Side AO3400) ====================
 #define PIN_MOTOR_M1          1       // 右前 (CCW) — LEDC CH0

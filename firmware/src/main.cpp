@@ -1,5 +1,5 @@
 /*
- * main.cpp —— ESP32-S3-N16R8 轻量四轴飞控双核主程序入口
+ * main.cpp —— ESP32-S3 轻量四轴飞控双核主程序入口
  *
  * 【双核职责分工（FreeRTOS）】：
  *   - Core1（UAV_CORE_CTRL = 1，优先级 5）：
@@ -57,6 +57,8 @@ static bool               s_imu_boot_ok       = false;
 static TaskHandle_t       s_ctrl_task         = nullptr;
 static esp_timer_handle_t s_ctrl_timer        = nullptr;
 // 心跳、故障锁存与四路 PWM 更新共用此锁，防止两核交错写入恢复推力。
+// Arduino 2.0.17 的 ledcWrite 调 IDF 4.4.7 set/update_duty，内部有 LEDC 自旋锁。
+// 电机通道独占，禁止接入 fade（可能等待信号量）。仅在任务上下文提交。
 static portMUX_TYPE       s_motor_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t           s_ctrl_heartbeat_ms = 0U;
 static bool               s_ctrl_fault = false;
@@ -95,7 +97,9 @@ static void vControlTask(void *pvParameters) {
             s_ctrl_heartbeat_ms = (uint32_t)millis();
             portEXIT_CRITICAL(&s_motor_mux);
             uint32_t exec_us = timing_us(esp_timer_get_time() - now_us);
+            VbatSample_t vbat_status = vbat_classify(vbat_v);
             portENTER_CRITICAL(&s_telem_mux);
+            vbat_record(&s_timing_window.vbat, vbat_status);
             s_telem_snap.state       = FLIGHT_STATE_FAILSAFE;
             s_telem_snap.vbat_v      = vbat_v;
             s_telem_snap.motors      = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -125,7 +129,7 @@ static void vControlTask(void *pvParameters) {
             controller_map_flu_to_frd(gyro_flu, accel_flu, &gyro_frd, &accel_frd);
         } else {
             // 单拍短暂 I2C 干扰传入 NAN，交由 controller.h NaN 防火墙保护滤波器不中毒；
-            // 连续无效帧由 controller 统一计数并锁存 FAILSAFE，保留飞手真实 armed 输入。
+            // 间歇与连续坏帧由 controller 统一处理，保留飞手真实 armed 输入。
         }
 
         // 在可能阻塞的传感器读取之后取指令，及时处理期间到达的停机或超时。
@@ -172,6 +176,7 @@ static void vControlTask(void *pvParameters) {
 
         // 7. 原子发布最新遥测快照给 Core0
         portENTER_CRITICAL(&s_telem_mux);
+        vbat_record(&s_timing_window.vbat, s_fc.vbat_status);
         s_telem_snap.state       = state;
         s_telem_snap.vbat_v      = s_fc.vbat_filtered;
         s_telem_snap.q0          = s_fc.ahrs.q0;
@@ -250,9 +255,14 @@ static void vCommTask(void *pvParameters) {
         // 6. 每 2 秒 (40 拍 @ 20Hz) 串口打印一次健康状态，方便 USB 台架联调
         if (report_due) {
             diag_div = 0U;
+            // IDF 的水位单位是字节。扫描放在低频通信任务、所有临界区之外。
+            const uint32_t uptime = millis();
+            const UBaseType_t ctrl_stack = uxTaskGetStackHighWaterMark(s_ctrl_task);
+            const UBaseType_t comm_stack = uxTaskGetStackHighWaterMark(nullptr);
             Serial.printf("[TIMING] samples=%lu period_last_us=%lu period_max_us=%lu exec_max_us=%lu backlog_ticks=%lu wait_timeouts=%lu"
                           " overruns=%lu imu_errors=%lu adc_max_us=%lu imu_max_us=%lu control_max_us=%lu output_max_us=%lu"
-                          " dt_clamps=%lu window=%lu uptime_ms=%lu ble=%u rx_ok=%lu\n",
+                          " dt_clamps=%lu window=%lu uptime_ms=%lu ble=%u rx_ok=%lu"
+                          " ctrl_stack_b=%lu comm_stack_b=%lu vbat_zero=%lu vbat_high=%lu vbat_nonfinite=%lu\n",
                           (unsigned long)timing.samples, (unsigned long)timing.last_period_us,
                           (unsigned long)timing.max_period_us, (unsigned long)timing.max_exec_us,
                           (unsigned long)timing.backlog_ticks, (unsigned long)timing.wait_timeouts,
@@ -260,10 +270,13 @@ static void vCommTask(void *pvParameters) {
                           (unsigned long)timing.max_adc_us, (unsigned long)timing.max_imu_us,
                           (unsigned long)timing.max_control_us, (unsigned long)timing.max_output_us,
                           (unsigned long)timing.dt_clamps, (unsigned long)++window_id,
-                          (unsigned long)millis(), (unsigned)ble_stats.connected,
-                          (unsigned long)ble_stats.rx_ok_count);
+                          (unsigned long)uptime, (unsigned)ble_stats.connected,
+                          (unsigned long)ble_stats.rx_ok_count,
+                          (unsigned long)ctrl_stack, (unsigned long)comm_stack,
+                          (unsigned long)timing.vbat.nonpositive, (unsigned long)timing.vbat.high,
+                          (unsigned long)timing.vbat.nonfinite);
             if (!ctrl_alive) {
-                Serial.println("[ERR] Core1 control task heartbeat timeout (>200ms)! Motors stopped.");
+                Serial.println("[ERR] Control timer wait or heartbeat fault latched. Check wait_timeouts. Motors stopped.");
             } else if (!snap.imu_ok) {
                 Serial.println("[ERR] MPU6050 disconnected/fault on I2C (GPIO8 SDA / GPIO9 SCL)!");
             } else {
@@ -292,8 +305,8 @@ void setup() {
 
     Serial.begin(SERIAL_BAUD_RATE);
     delay(200);
-    Serial.println("\n================ Lightweight UAV Boot (ESP32-S3-N16R8) ================");
-    Serial.printf("[BOARD] v9 M1..4=%d,%d,%d,%d SDA=%d SCL=%d IMU=0x%02X VBAT=%d ratio=%.3f RGB=%d IMU_CW=%d\n",
+    Serial.println("\n================ Lightweight UAV Boot (build ESP32-S3-" UAV_BUILD_TARGET ") ================");
+    Serial.printf("[BOARD] v9 M1..4=%d,%d,%d,%d SDA=%d SCL=%d IMU=0x%02X VBAT=%d ratio=%.3f RGB=%d IMU_CW=%d build=" UAV_BUILD_TARGET "\n",
                   PIN_MOTOR_M1, PIN_MOTOR_M2, PIN_MOTOR_M3, PIN_MOTOR_M4,
                   PIN_I2C_SDA, PIN_I2C_SCL, MPU6050_I2C_ADDR, PIN_VBAT_ADC,
                   VBAT_DIVIDER_RATIO, PIN_STATUS_LED, MPU6050_MOUNT_CW_DEG);
