@@ -168,15 +168,25 @@ static inline float mahony_tilt_cosine(const Mahony_t *m) {
 }
 
 // 5. 将四元数翻译为人类和 PID 看得懂的欧拉角（输出为弧度制 [rad]，对齐 types.h FRD 约定）
-static inline void mahony_quat_to_euler(float q0, float q1, float q2, float q3, EulerAngle_t *out) {
-    // Roll（横滚角，绕 +X 轴）
-    out->roll = atan2f(2.0f * (q0 * q1 + q2 * q3),
-                       1.0f - 2.0f * (q1 * q1 + q2 * q2));
+// 角度外环只用横滚和俯仰。偏航走角速度内环，航向角仅在输出完整姿态时计算。
+typedef struct {
+    float roll, pitch; // FRD [rad]
+} RollPitch_t;
 
+static inline RollPitch_t mahony_roll_pitch(float q0, float q1, float q2, float q3) {
+    RollPitch_t tilt;
+    // Roll（横滚角，绕 +X 轴）
+    tilt.roll = atan2f(2.0f * (q0 * q1 + q2 * q3), 1.0f - 2.0f * (q1 * q1 + q2 * q2));
     // Pitch（俯仰角，绕 +Y 轴）：先限幅到 [-1, 1]，防止浮点误差导致 asinf 算出 NaN
     float sinp = mahony_clampf(2.0f * (q0 * q2 - q3 * q1), -1.0f, 1.0f);
-    out->pitch = asinf(sinp);
+    tilt.pitch = asinf(sinp);
+    return tilt;
+}
 
+static inline void mahony_quat_to_euler(float q0, float q1, float q2, float q3, EulerAngle_t *out) {
+    RollPitch_t tilt = mahony_roll_pitch(q0, q1, q2, q3);
+    out->roll = tilt.roll;
+    out->pitch = tilt.pitch;
     // Yaw（航向角，绕 +Z 轴）
     out->yaw = atan2f(2.0f * (q0 * q3 + q1 * q2),
                       1.0f - 2.0f * (q2 * q2 + q3 * q3));

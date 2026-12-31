@@ -73,7 +73,9 @@ int main(void) {
            motors.m1, motors.m2, motors.m3, motors.m4);
     CHECK(st == FLIGHT_STATE_ARMED &&
           fabsf(motors.m1 - MOTOR_IDLE_DEFAULT) < 1e-5f &&
-          fabsf(motors.m3 - MOTOR_IDLE_DEFAULT) < 1e-5f,
+          fabsf(motors.m2 - MOTOR_IDLE_DEFAULT) < 1e-5f &&
+          fabsf(motors.m3 - MOTOR_IDLE_DEFAULT) < 1e-5f &&
+          fabsf(motors.m4 - MOTOR_IDLE_DEFAULT) < 1e-5f,
           "2. Ground-idle keeps uniform 12% motor spin on uneven table without fighting");
 
     // 3. 测试电池电压 IIR 滤波抗毛刺：正常 3.85V 飞行中混入 1 拍 3.10V 尖峰，绝不能误锁存 LOWBAT_LAND
@@ -134,6 +136,10 @@ int main(void) {
           "5a. Pitch +10 deg nose-up command boosts front motors (M1,M4 > M2,M3)");
 
     (void)controller_step(&fc, zero_gyro, flat_accel, cmd_arm, 3.90f, 10U, &motors);
+    CHECK(!fc.angle_roll_pid.has_prev && !fc.angle_pitch_pid.has_prev &&
+          !fc.rate_roll_pid.has_prev && !fc.rate_pitch_pid.has_prev && !fc.rate_yaw_pid.has_prev &&
+          fc.desired_rate.x == 0 && fc.desired_rate.y == 0 && fc.desired_rate.z == 0,
+          "5a-1. Returning to idle invalidates both loops and clears rate targets");
     ControlCommand_t cmd_yaw_cw = {0.50f, 0.0f, 0.0f, 1.0f, true};
     controller_step(&fc, zero_gyro, flat_accel, cmd_yaw_cw, 3.90f, 10U, &motors);
     CHECK(motors.m1 > motors.m2 + 0.05f && motors.m3 > motors.m4 + 0.05f,

@@ -42,18 +42,18 @@
 
 typedef struct {
     // 传感器三轴二阶巴特沃斯低通滤波器（0:X, 1:Y, 2:Z）
-    BiquadLPF_t  gyro_lpf[3];      // 角速度滤波器状态 [rad/s]
-    BiquadLPF_t  accel_lpf[3];     // 比力加速度滤波器状态 [g]
-    bool         accel_lpf_primed;
+    BiquadCoeffs_t gyro_coeff, accel_coeff;
+    BiquadState_t  gyro_lpf[3];    // 角速度滤波器状态 [rad/s]
+    BiquadState_t  accel_lpf[3];   // 重力观测滤波器状态 [g]
 
     // 陀螺仪静态零偏与在线静止校准状态机 [rad/s]
     Vector3_t    gyro_bias;
     bool         gyro_calibrated;
+    bool         accel_lpf_primed;
     uint16_t     cal_count;
     Vector3_t    cal_sum;
     Vector3_t    cal_accel_sum;   // 与静止陀螺窗口同步的 FRD 重力观测
     Vector3_t    cal_accel_min, cal_accel_max;
-    bool         cal_accel_motion; // 仅在本拍因加计波动重启校准时置位
     Vector3_t    cal_min;
     Vector3_t    cal_max;
 
@@ -61,19 +61,21 @@ typedef struct {
     float        vbat_filtered;
     VbatSample_t vbat_status;    // 原始采样状态，独立于低压锁存
     bool         arm_rejected;    // 拒绝后必须收到新鲜上锁指令，禁止条件恢复时自行解锁
+    bool         cal_accel_motion; // 仅在本拍因加计波动重启校准时置位
+    uint16_t     invalid_imu_samples; // 尚未被有效采样抵消的坏帧数
+    uint32_t     invalid_imu_us;
 
-    // 四元数每拍更新。欧拉角缓存按外环节拍和状态切换刷新，逐拍读数用 mahony_to_euler。
+    // 四元数每拍更新。横滚、俯仰缓存按外环节拍和状态切换刷新，逐拍或完整三轴读数用 mahony_to_euler。
     Mahony_t     ahrs;
-    EulerAngle_t attitude;
+    RollPitch_t  attitude;
 
     // 安全状态机
     Safety_t     safety;
 
     // 外环 100Hz 角度 P 控制器（输入角度 [rad]，输出目标角速度 [rad/s]）
-    PID_t        angle_roll_pid;
-    PID_t        angle_pitch_pid;
+    AngleP_t     angle_roll_pid;
+    AngleP_t     angle_pitch_pid;
     Vector3_t    desired_rate;     // 期望三轴角速度 [rad/s]
-    float        outer_dt_acc;     // 外环实测累计周期 [s]
 
     // 内环 400Hz 角速度 PID 控制器（输入角速度 [rad/s]，输出混控力矩 [norm]）
     PID_t        rate_roll_pid;
@@ -82,8 +84,6 @@ typedef struct {
 
     // 节拍计数器
     uint32_t     tick;
-    uint16_t     invalid_imu_samples; // 尚未被有效采样抵消的坏帧数
-    uint32_t     invalid_imu_us;
 } FlightController_t;
 
 static inline bool controller_imu_fault(const FlightController_t *fc) {
@@ -94,6 +94,7 @@ static inline bool controller_imu_fault(const FlightController_t *fc) {
 // 间歇好帧不能清空连续故障历史。慢总线按实际缺测时间累计，一拍健康样本
 // 最多抵消一个标称周期，不能用一次长阻塞把此前的缺测时间全部消掉。
 static inline void controller_track_imu(FlightController_t *fc, bool valid, float dt_sec) {
+    if (valid && !fc->invalid_imu_samples && !fc->invalid_imu_us) return;
     float elapsed = isfinite(dt_sec) && dt_sec > 0.0f ? dt_sec : CTRL_DT;
     uint32_t us = elapsed >= CTRL_IMU_FAILURE_US * 1e-6f
         ? CTRL_IMU_FAILURE_US : (uint32_t)(elapsed * 1e6f + 0.5f);
@@ -114,17 +115,19 @@ static inline bool controller_vec3_is_finite(Vector3_t v) {
     return isfinite(v.x) && isfinite(v.y) && isfinite(v.z);
 }
 
-// 清空全部内外环 PID 积分与微分历史
+static inline void controller_reset_outer(FlightController_t *fc) {
+    fc->angle_roll_pid.has_prev = fc->angle_pitch_pid.has_prev = false;
+}
+
+// 使外环目标失效并清空内环积分与微分历史。
 static inline void controller_reset_pids(FlightController_t *fc) {
-    pid_reset(&fc->angle_roll_pid);
-    pid_reset(&fc->angle_pitch_pid);
+    controller_reset_outer(fc);
     pid_reset(&fc->rate_roll_pid);
     pid_reset(&fc->rate_pitch_pid);
     pid_reset(&fc->rate_yaw_pid);
     fc->desired_rate.x = 0.0f;
     fc->desired_rate.y = 0.0f;
     fc->desired_rate.z = 0.0f;
-    fc->outer_dt_acc   = 0.0f;
 }
 
 // 重置陀螺仪校准累加器（开机或检测到手抖时调用）
@@ -138,9 +141,11 @@ static inline void controller_reset_gyro_cal(FlightController_t *fc) {
 
 // 飞控总指挥初始化
 static inline void controller_init(FlightController_t *fc) {
+    fc->gyro_coeff = biquad_coeffs(CTRL_LOOP_HZ, CTRL_GYRO_LPF_CUTOFF_HZ);
+    fc->accel_coeff = biquad_coeffs(CTRL_LOOP_HZ, CTRL_ACCEL_LPF_CUTOFF_HZ);
     for (int i = 0; i < 3; ++i) {
-        biquad_init(&fc->gyro_lpf[i],  CTRL_LOOP_HZ, CTRL_GYRO_LPF_CUTOFF_HZ);
-        biquad_init(&fc->accel_lpf[i], CTRL_LOOP_HZ, CTRL_ACCEL_LPF_CUTOFF_HZ);
+        biquad_reset_to(&fc->gyro_lpf[i], 0.0f);
+        biquad_reset_to(&fc->accel_lpf[i], 0.0f);
     }
 
     fc->gyro_bias.x     = 0.0f;
@@ -158,13 +163,12 @@ static inline void controller_init(FlightController_t *fc) {
     mahony_init(&fc->ahrs, 2.0f, 0.005f);
     fc->attitude.roll   = 0.0f;
     fc->attitude.pitch  = 0.0f;
-    fc->attitude.yaw    = 0.0f;
 
     safety_init(&fc->safety);
 
     // 外环 100Hz 角度 P 参数（1 rad 误差 -> 4.5 rad/s 目标角速度，上限 ±5.0 rad/s）
-    pid_init(&fc->angle_roll_pid,  4.5f, 0.0f, 0.0f, 0.0f, 5.0f);
-    pid_init(&fc->angle_pitch_pid, 4.5f, 0.0f, 0.0f, 0.0f, 5.0f);
+    const AngleP_t angle = {4.5f, 5.0f, false};
+    fc->angle_roll_pid = fc->angle_pitch_pid = angle;
 
     // 内环 400Hz 角速度 PID 初值。内外环实际带宽比目标 2.5~4，待实机辨识。
     // Roll/Pitch 积分限幅 1.20，i_term 上限 0.096，配平能力待测。
@@ -319,10 +323,6 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     bool gyro_valid   = controller_vec3_is_finite(raw_gyro_frd);
     bool accel_valid  = controller_vec3_is_finite(raw_accel_frd);
     bool sample_valid = gyro_valid && accel_valid;
-    float accel_norm_sq = raw_accel_frd.x * raw_accel_frd.x +
-                          raw_accel_frd.y * raw_accel_frd.y +
-                          raw_accel_frd.z * raw_accel_frd.z;
-    bool gravity_valid = accel_valid && controller_gravity_valid(accel_norm_sq);
     controller_track_imu(fc, sample_valid, dt_sec);
     // 禁止在 IMU 故障期间解锁；故障恢复也必须由飞手先上锁解除 FAILSAFE。
     if (controller_imu_fault(fc) && cmd.armed) {
@@ -331,9 +331,17 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
 
     // 【防线 2：如果陀螺仪尚未完成开机静止校准，仅采信有效陀螺帧喂入校准器并禁止解锁】
     bool calibrating = !fc->gyro_calibrated;
+    bool arming = cmd.armed && fc->safety.state == FLIGHT_STATE_LOCKED;
+    // 原始重力窗只参与校准和解锁。Mahony 仍每拍独立检查滤波后的加速度。
+    float accel_norm_sq = 0.0f;
+    if ((calibrating || arming) && sample_valid) {
+        accel_norm_sq = raw_accel_frd.x * raw_accel_frd.x +
+                        raw_accel_frd.y * raw_accel_frd.y +
+                        raw_accel_frd.z * raw_accel_frd.z;
+    }
     fc->cal_accel_motion = false;
     if (calibrating) {
-        if (gyro_valid && gravity_valid) {
+        if (sample_valid && controller_gravity_valid(accel_norm_sq)) {
             controller_calibrate_imu_sample(fc, raw_gyro_frd, raw_accel_frd);
         } else {
             controller_reset_gyro_cal(fc);
@@ -347,8 +355,8 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     if (!arm_requested && cmd_age_ms <= SAFETY_TIMEOUT_MS) {
         fc->arm_rejected = false;
     }
-    if (arm_requested && fc->safety.state == FLIGHT_STATE_LOCKED &&
-        (fc->arm_rejected || calibrating || !sample_valid || !gravity_valid ||
+    if (arming &&
+        (fc->arm_rejected || calibrating || !sample_valid || !controller_gravity_valid(accel_norm_sq) ||
          !voltage_valid || vbat_v < SAFETY_VBAT_WARN_V ||
          raw_accel_frd.z < cosf(SAFETY_MAX_TILT_RAD) * sqrtf(accel_norm_sq))) {
         cmd.armed = false;
@@ -373,19 +381,23 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
 
     // 【步骤 1：扣除陀螺仪静态零偏，并分别过 80Hz (Gyro) 与 40Hz (Accel) 二阶巴特沃斯低通滤波器】
     // 缺测时冻结对应滤波器，不能用人为的零角速度制造 D 项尖峰。
-    Vector3_t gyro_filt = {fc->gyro_lpf[0].y1, fc->gyro_lpf[1].y1, fc->gyro_lpf[2].y1};
+    Vector3_t gyro_filt;
     Vector3_t accel_filt = {0.0f, 0.0f, 0.0f};
     if (gyro_valid) {
-        gyro_filt.x = biquad_update(&fc->gyro_lpf[0], raw_gyro_frd.x - fc->gyro_bias.x);
-        gyro_filt.y = biquad_update(&fc->gyro_lpf[1], raw_gyro_frd.y - fc->gyro_bias.y);
-        gyro_filt.z = biquad_update(&fc->gyro_lpf[2], raw_gyro_frd.z - fc->gyro_bias.z);
+        gyro_filt.x = biquad_step(&fc->gyro_coeff, &fc->gyro_lpf[0], raw_gyro_frd.x - fc->gyro_bias.x);
+        gyro_filt.y = biquad_step(&fc->gyro_coeff, &fc->gyro_lpf[1], raw_gyro_frd.y - fc->gyro_bias.y);
+        gyro_filt.z = biquad_step(&fc->gyro_coeff, &fc->gyro_lpf[2], raw_gyro_frd.z - fc->gyro_bias.z);
+    } else {
+        gyro_filt.x = fc->gyro_lpf[0].y1;
+        gyro_filt.y = fc->gyro_lpf[1].y1;
+        gyro_filt.z = fc->gyro_lpf[2].y1;
     }
     // 对齐拍的加计已纳入均值，不重复喂入最后一个样本。
     bool aligned = calibrating && fc->gyro_calibrated;
     if (accel_valid && !aligned) {
-        accel_filt.x = biquad_update(&fc->accel_lpf[0], raw_accel_frd.x);
-        accel_filt.y = biquad_update(&fc->accel_lpf[1], raw_accel_frd.y);
-        accel_filt.z = biquad_update(&fc->accel_lpf[2], raw_accel_frd.z);
+        accel_filt.x = biquad_step(&fc->accel_coeff, &fc->accel_lpf[0], raw_accel_frd.x);
+        accel_filt.y = biquad_step(&fc->accel_coeff, &fc->accel_lpf[1], raw_accel_frd.y);
+        accel_filt.z = biquad_step(&fc->accel_coeff, &fc->accel_lpf[2], raw_accel_frd.z);
     }
 
     // 【步骤 2：400Hz 更新 Mahony 姿态解算】
@@ -411,53 +423,30 @@ static inline FlightState_t controller_step_dt(FlightController_t *fc,
     // 保护归零杆量时，立即替换旧的角速度目标，不能等到下一个外环分频点。
     if ((!was_recovering && fc->safety.high_tilt_ticks != 0U) ||
         (previous != FLIGHT_STATE_LOWBAT_LAND && state == FLIGHT_STATE_LOWBAT_LAND)) {
-        pid_reset(&fc->angle_roll_pid);
-        pid_reset(&fc->angle_pitch_pid);
-        fc->outer_dt_acc = 0.0f;
+        controller_reset_outer(fc);
     }
-    bool active = state != FLIGHT_STATE_LOCKED && state != FLIGHT_STATE_FAILSAFE &&
-                  cmd.throttle > SAFETY_ARM_MAX_THROTTLE;
+    bool stopped = state == FLIGHT_STATE_LOCKED || state == FLIGHT_STATE_FAILSAFE;
+    bool active = !stopped && cmd.throttle > SAFETY_ARM_MAX_THROTTLE;
     if ((fc->tick % CTRL_OUTER_DIVIDER) == 0U || (active && !fc->angle_roll_pid.has_prev) ||
-        previous != state || (calibrating && fc->gyro_calibrated)) {
-        mahony_to_euler(&fc->ahrs, &fc->attitude);
+        previous != state || aligned) {
+        fc->attitude = mahony_roll_pitch(fc->ahrs.q0, fc->ahrs.q1, fc->ahrs.q2, fc->ahrs.q3);
     }
 
     // 【步骤 4：上锁或故障急停态，清空 PID 并将四路电机彻底焊死为 0】
-    if (state == FLIGHT_STATE_LOCKED || state == FLIGHT_STATE_FAILSAFE) {
+    // 【防线 4：地面怠速静默态（已解锁但油门 <= 5%）】清空控制历史，四路同怠速。
+    if (!active) {
         controller_reset_pids(fc);
-        out_motors->m1 = 0.0f;
-        out_motors->m2 = 0.0f;
-        out_motors->m3 = 0.0f;
-        out_motors->m4 = 0.0f;
-        fc->tick++;
-        return state;
-    }
-
-    // 【防线 4：地面怠速静默态（已解锁但油门 <= 5%）】
-    if (cmd.throttle <= SAFETY_ARM_MAX_THROTTLE) {
-        controller_reset_pids(fc);
-        out_motors->m1 = MOTOR_IDLE_DEFAULT;
-        out_motors->m2 = MOTOR_IDLE_DEFAULT;
-        out_motors->m3 = MOTOR_IDLE_DEFAULT;
-        out_motors->m4 = MOTOR_IDLE_DEFAULT;
+        float duty = stopped ? 0.0f : MOTOR_IDLE_DEFAULT;
+        out_motors->m1 = out_motors->m2 = out_motors->m3 = out_motors->m4 = duty;
         safety_apply_motor_gate(&fc->safety, out_motors);
         fc->tick++;
         return state;
     }
 
     // 【步骤 5：外环 100Hz 角度 P 控制（刚离开怠速的首拍立即执行，随后每 4 拍更新一次）】
-    fc->outer_dt_acc += dt;
     if (!fc->angle_roll_pid.has_prev || (fc->tick % CTRL_OUTER_DIVIDER) == 0U) {
-        float outer_dt = fc->outer_dt_acc;
-        fc->outer_dt_acc = 0.0f;
-        fc->desired_rate.x = pid_update_measurement(&fc->angle_roll_pid,
-                                                    cmd.roll_target,
-                                                    fc->attitude.roll,
-                                                    outer_dt);
-        fc->desired_rate.y = pid_update_measurement(&fc->angle_pitch_pid,
-                                                    cmd.pitch_target,
-                                                    fc->attitude.pitch,
-                                                    outer_dt);
+        fc->desired_rate.x = angle_p_update(&fc->angle_roll_pid, cmd.roll_target, fc->attitude.roll);
+        fc->desired_rate.y = angle_p_update(&fc->angle_pitch_pid, cmd.pitch_target, fc->attitude.pitch);
     }
     // 偏航通道走角速度直通，每拍直接更新目标偏航角速度 [rad/s]
     fc->desired_rate.z = cmd.yaw_rate_target;

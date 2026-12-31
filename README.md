@@ -54,6 +54,8 @@ npm --prefix controller run build
 
 首条命令自动执行 C 单测、18 组合成闭环场景、两种安装方向的驱动模拟与地面站双向协议回放。附加 `--debug` 可关闭编译优化复核。
 
+想在电脑上演练，可运行 `node firmware/test/verify.mjs --live --bench`。它按 400 Hz 节拍回放控制帧，再分别测量上锁、怠速和闭环的计算耗时。全程不连接硬件，[结果解读](docs/BENCH.md#软件侧性能复核)与实板验收分开。
+
 ### 编译固件
 
 使用 PlatformIO Core 6.2.0，从仓库根目录编译两种开发板的固件。

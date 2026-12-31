@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdbool.h>
 #include <math.h>
 // 1. 引用我们写好的二阶巴特沃斯低通滤波器头文件
 #include "../src/flight/biquad_lpf.h"
@@ -62,6 +63,22 @@ int main(void) {
         }
     }
     CHECK(max_tracking_err < 2.5f, "150Hz motor noise attenuated while preserving 5Hz signal");
+
+    // 共用系数后，任意轴的脉冲或重新预充都不能改写其他轴的历史。
+    BiquadState_t axis[3];
+    BiquadCoeffs_t coeff = biquad_coeffs(sample_freq, cutoff_freq);
+    for (int i = 0; i < 3; ++i) biquad_reset_to(&axis[i], i == 2 ? 1.0f : 0.0f);
+    biquad_reset_to(&lpf, 1.0f);
+    bool independent = true;
+    for (int n = 0; n < 64; ++n) {
+        if (n == 15) biquad_reset_to(&axis[0], -0.2f);
+        float x = biquad_step(&coeff, &axis[0], n == 0 ? 1.0f : 0.0f);
+        float y = biquad_step(&coeff, &axis[1], 0.0f);
+        float z = biquad_step(&coeff, &axis[2], 1.0f);
+        if ((n == 0 && x <= 0) || y != 0 || z != biquad_update(&lpf, 1.0f) ||
+            fabsf(z - 1.0f) > 1e-5f) independent = false;
+    }
+    CHECK(independent, "Shared coefficients keep all three histories independent after reset");
 
     printf("=================================================================\n");
     if (g_failures == 0) {

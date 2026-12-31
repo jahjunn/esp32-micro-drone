@@ -56,6 +56,8 @@ npm --prefix controller run build
 
 The first command runs the C unit tests, 18 synthetic closed-loop scenarios, simulated driver tests for both IMU orientations and bidirectional protocol replay with the ground station. Append `--debug` to repeat the checks with compiler optimizations disabled.
 
+For an offline desktop run, use `node firmware/test/verify.mjs --live --bench`. It paces the controller at 400 Hz during replay, then benchmarks locked, idle and active control separately. These [host measurements](docs/BENCH.md#软件侧性能复核) exclude board I/O and radio timing.
+
 ### Build the firmware
 
 Use PlatformIO Core 6.2.0 to build both firmware images.

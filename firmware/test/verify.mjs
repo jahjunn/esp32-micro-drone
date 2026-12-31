@@ -86,7 +86,9 @@ for (let missed = 1; missed <= 26; ++missed) {
 }
 add({ armed: false });
 add();
-const replay = compile('replay', ['host/replay.c']);
+const live = process.argv.includes('--live');
+if (live) console.log('桌面实时演练 · 400 Hz 合成输入，包含开机校准，不连接硬件');
+const replay = compile('replay', [...(live ? ['-DHOST_PACED'] : []), 'host/replay.c']);
 const limits = execFileSync(replay, ['--limits'], { encoding: 'utf8' }).trim().split(/\r?\n/);
 assert.equal(new Set(limits.map(line => line.split(' ')[0])).size, 17, 'incomplete firmware settings dump');
 const mirrored = {
@@ -188,5 +190,6 @@ for (const key of ['imu_errors', 'backlog_ticks', 'overruns', 'wait_timeouts', '
   assert.throws(() => checkTiming(recording.replace(key + '=0', key + '=1')), new RegExp(key));
 console.log(`[PASS] ${tests.length} C suites, host drivers, timing parser and ${lines.length} replay intervals (${states.size} states)`);
 if (process.argv.includes('--bench')) {
+  console.log('主机耗时对比 · locked 上锁 / idle 怠速 / active 闭环，单位 ns/拍');
   execFileSync(compile('benchmark', ['-I../src', 'host/benchmark.c']), { stdio: 'inherit' });
 }

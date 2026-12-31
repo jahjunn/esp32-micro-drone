@@ -15,6 +15,18 @@ static int g_failures = 0;
 
 int main(void) {
     PID_t pid;
+    // 以原有的纯 P 配置为基准，包含小误差、正负限幅及容易暴露舍入差异的非整数输入。
+    AngleP_t angle = {4.5f, 5.0f, false};
+    pid_init(&pid, angle.kp, 0, 0, 0, angle.output_limit);
+    bool equivalent = true;
+    for (int i = -160; i <= 160; ++i) {
+        float target = i * 0.0095f;
+        float measured = 0.0571f * cosf(i * 0.14f);
+        float reference = pid_update_measurement(&pid, target, measured, 0.01f);
+        if (angle_p_update(&angle, target, measured) != reference) equivalent = false;
+    }
+    CHECK(equivalent && angle.has_prev, "Angle P matches the full PID with I and D disabled");
+
     // 合理的阻尼系数，避免高频抽搐
     pid_init(&pid, 2.0f, 0.5f, 0.02f, 10.0f, 20.0f);
 

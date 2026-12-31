@@ -1,10 +1,31 @@
 #pragma once
 #include <stdbool.h>
 
+static inline float pid_clamp_output(float output, float limit) {
+    if (output > limit) return limit;
+    if (output < -limit) return -limit;
+    return output;
+}
+
 // 1. 定义 PID 控制器的“状态盒子”：
 // 作用：保存算法计算所需的所有参数、历史状态和限幅值
-//   - 外环（角度环）：setpoint/measured 单位 [rad]，dt 单位 [s]，output 单位 [rad/s]
+//   - 外环（角度环）：setpoint/measured 单位 [rad]，output 单位 [rad/s]
 //   - 内环（角速度环）：setpoint/measured 单位 [rad/s]，dt 单位 [s]，output 单位 归一化混控力矩 [norm]
+// 当前角度外环仅用比例项，不需要积分、微分或累计 dt。内环保留完整 PID。
+typedef struct {
+    float kp;
+    float output_limit; // [rad/s]
+    bool has_prev;      // 是否已计算本次闭环的首拍目标
+} AngleP_t;
+
+static inline float angle_p_update(AngleP_t *p, float target, float measured) {
+    p->has_prev = true;
+    // 与通用 PID 保持相同的单精度舍入顺序，尤其是使用 x87 的桌面编译器。
+    float error = target - measured;
+    float p_term = p->kp * error;
+    return pid_clamp_output(p_term, p->output_limit);
+}
+
 typedef struct {
     float kp;             // P 参数：当前误差增益
     float ki;             // I 参数：过去积累误差增益
@@ -72,14 +93,7 @@ static inline float pid_update_measurement(PID_t *pid, float setpoint, float mea
     float i_term = pid->ki * pid->integral;
 
     // 【步骤 4：求和并做总输出限幅】
-    float output = p_term + i_term + d_term;
-    if (output > pid->output_limit) {
-        output = pid->output_limit;
-    } else if (output < -pid->output_limit) {
-        output = -pid->output_limit;
-    }
-
-    return output;
+    return pid_clamp_output(p_term + i_term + d_term, pid->output_limit);
 }
 
 // 混控压缩力矩时，撤销本拍沿受限方向新增的积分。允许反向消除旧积分直到零。

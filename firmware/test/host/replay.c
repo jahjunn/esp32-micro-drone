@@ -1,4 +1,12 @@
 // Text hex transport keeps the exact BLE bytes intact on both Windows and Linux.
+#ifdef HOST_PACED
+#include "pace.h"
+#else
+static inline void pace_init(void) {}
+static inline void pace_begin(void) {}
+static inline void pace_end(void) {}
+static inline void pace_report(void) {}
+#endif
 #include <stdio.h>
 #include <string.h>
 #include "../../src/comm/command_rx.h"
@@ -42,8 +50,13 @@ int main(int argc, char **argv) {
     MotorOutput_t motors;
     Vector3_t zero = {0}, level = {0, 0, 1};
     controller_init(&fc);
-    for (unsigned i = 0; i < CTRL_GYRO_CAL_SAMPLES; ++i)
+    pace_init();
+    for (unsigned i = 0; i < CTRL_GYRO_CAL_SAMPLES; ++i) {
+        pace_begin();
         controller_step(&fc, zero, level, (ControlCommand_t){0}, 3.95f, 0, &motors);
+        pace_end();
+    }
+    if (!fc.gyro_calibrated) return 1;
 
     uint32_t now = 0;
     unsigned mv;
@@ -71,11 +84,13 @@ int main(int argc, char **argv) {
                 !command_rx_push(&rx, cmd, seq, now)) return 1;
         }
         for (unsigned tick = 0; tick < 8; ++tick) {
+            pace_begin();
             uint32_t age = command_rx_read(&rx, &cmd, now + tick * 5 / 2);
             Vector3_t missing = {NAN, NAN, NAN};
             bool lost = (gaps & (1U << tick)) != 0;
             controller_step(&fc, lost ? missing : zero, lost ? missing : level,
                             cmd, mv * 0.001f, age, &motors);
+            pace_end();
         }
         BleTelemetryPacket_t packet;
         EulerAngle_t attitude;
@@ -85,5 +100,6 @@ int main(int argc, char **argv) {
         puts("");
         now += 20;
     }
+    pace_report();
     return ferror(stdin) || ferror(stdout) || !now;
 }

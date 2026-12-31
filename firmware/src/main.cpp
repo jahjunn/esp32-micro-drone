@@ -55,7 +55,6 @@ static SharedTelem_t     s_telem_snap      = {
 static FlightController_t s_fc;
 static bool               s_imu_boot_ok       = false;
 static TaskHandle_t       s_ctrl_task         = nullptr;
-static esp_timer_handle_t s_ctrl_timer        = nullptr;
 // 心跳、故障锁存与四路 PWM 更新共用此锁，防止两核交错写入恢复推力。
 // Arduino 2.0.17 的 ledcWrite 调 IDF 4.4.7 set/update_duty，内部有 LEDC 自旋锁。
 // 电机通道独占，禁止接入 fade（可能等待信号量）。仅在任务上下文提交。
@@ -125,12 +124,9 @@ static void vControlTask(void *pvParameters) {
                                                      : CTRL_LOOP_PERIOD_US;
         float dt_sec = (float)sample_interval_us * 1e-6f;
         prev_sample_us = sample_us;
-        if (read_ok) {
-            controller_map_flu_to_frd(gyro_flu, accel_flu, &gyro_frd, &accel_frd);
-        } else {
-            // 单拍短暂 I2C 干扰传入 NAN，交由 controller.h NaN 防火墙保护滤波器不中毒；
-            // 间歇与连续坏帧由 controller 统一处理，保留飞手真实 armed 输入。
-        }
+        // 单拍短暂 I2C 干扰传入 NAN，交由 controller.h NaN 防火墙保护滤波器不中毒；
+        // 间歇与连续坏帧由 controller 统一处理，保留飞手真实 armed 输入。
+        if (read_ok) controller_map_flu_to_frd(gyro_flu, accel_flu, &gyro_frd, &accel_frd);
 
         // 在可能阻塞的传感器读取之后取指令，及时处理期间到达的停机或超时。
         ControlCommand_t cmd;
@@ -188,9 +184,12 @@ static void vControlTask(void *pvParameters) {
         s_telem_snap.loop_us     = loop_timing_record(&s_timing_window, period_us, exec_us, notifications);
         loop_timing_stages(&s_timing_window, adc_us, imu_us, control_us, output_us,
                            read_ok, sample_interval_us);
+        // 零偏仅在开机校准完成时改变，随同一拍的校准标志一起发布。
+        if (s_telem_snap.calibrating && s_fc.gyro_calibrated) {
+            s_telem_snap.gyro_bias = s_fc.gyro_bias;
+        }
         s_telem_snap.calibrating = controller_is_calibrating(&s_fc);
         s_telem_snap.imu_ok      = imu_runtime_ok;
-        s_telem_snap.gyro_bias   = s_fc.gyro_bias;
         portEXIT_CRITICAL(&s_telem_mux);
 
     }
@@ -242,9 +241,14 @@ static void vCommTask(void *pvParameters) {
         status_led_update(snap.state, snap.calibrating, ble_stats.connected, snap.imu_ok);
 
         // 4. 从同拍四元数生成最新遥测，避免使用上次外环缓存。
-        EulerAngle_t attitude;
-        mahony_quat_to_euler(snap.q0, snap.q1, snap.q2, snap.q3, &attitude);
-        ble_comm_send_telemetry(snap.state, snap.vbat_v, attitude, snap.motors, snap.loop_us);
+        // BLE 和串口共用同拍姿态。未连接时只在串口报告拍转换四元数。
+        EulerAngle_t attitude{};
+        if (ble_stats.connected || report_due) {
+            mahony_quat_to_euler(snap.q0, snap.q1, snap.q2, snap.q3, &attitude);
+            if (ble_stats.connected) {
+                ble_comm_send_telemetry(snap.state, snap.vbat_v, attitude, snap.motors, snap.loop_us);
+            }
+        }
 
         // 5. 首次完成开机陀螺仪静止校准时串口提示
         if (!logged_cal && snap.imu_ok && !snap.calibrating) {
@@ -368,8 +372,9 @@ void setup() {
     timer_args.arg             = nullptr;
     timer_args.dispatch_method = ESP_TIMER_TASK;
     timer_args.name            = "ctrl_400hz";
-    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &s_ctrl_timer));
-    ESP_ERROR_CHECK(esp_timer_start_periodic(s_ctrl_timer, CTRL_LOOP_PERIOD_US));
+    esp_timer_handle_t ctrl_timer = nullptr;
+    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &ctrl_timer));
+    ESP_ERROR_CHECK(esp_timer_start_periodic(ctrl_timer, CTRL_LOOP_PERIOD_US));
 
     Serial.println("[INIT] Dual-core FreeRTOS tasks & 400Hz timer started.");
 }

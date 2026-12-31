@@ -20,7 +20,6 @@ static uint32_t         s_rx_err_count     = 0U;
 static uint8_t          s_telem_seq        = 0U;
 static bool             s_need_readvertise = false; // [F-03] 延迟重广播标志（由 vCommTask 消费）
 
-static BLEServer         *s_pServer      = nullptr;
 static BLECharacteristic *s_pTelemChar   = nullptr;
 
 // ============================================================================
@@ -91,10 +90,10 @@ void ble_comm_init(const char *device_name) {
     // 提升 ESP32-S3 BLE 发射功率至 +9dBm，增强 10~20m 室内外抗干扰能力
     BLEDevice::setPower(ESP_PWR_LVL_P9);
 
-    s_pServer = BLEDevice::createServer();
-    s_pServer->setCallbacks(new UavServerCallbacks());
+    BLEServer *server = BLEDevice::createServer();
+    server->setCallbacks(new UavServerCallbacks());
 
-    BLEService *pService = s_pServer->createService(UAV_BLE_SERVICE_UUID);
+    BLEService *pService = server->createService(UAV_BLE_SERVICE_UUID);
 
     // 下行控制特征值：支持 Write Without Response（低延迟主力）与普通 Write（兼容调试）
     BLECharacteristic *pCtrlChar = pService->createCharacteristic(
