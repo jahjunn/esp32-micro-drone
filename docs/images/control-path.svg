@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="292" viewBox="0 0 1200 292" role="img" aria-labelledby="title desc">
+  <title id="title">Mode 2 · BLE · ESP32-S3 · Quad-X</title>
+  <desc id="desc">Configured rates. BLE commands use 13 bytes at 50 Hz, telemetry returns 19 bytes at 20 Hz. The 400 Hz controller drives four 8520 motors with 20 kHz, 10-bit PWM.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".2"><stop stop-color="#091522"/><stop offset=".5" stop-color="#103042"/><stop offset="1" stop-color="#091b2a"/></linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#82d6e4" opacity=".2"/></pattern>
+    <g id="pins" stroke="#7addd3" stroke-width="6">
+      <path d="M-40-72V-57M-24-72V-57M-8-72V-57M8-72V-57M24-72V-57M40-72V-57"/>
+    </g>
+    <g id="motor">
+      <path d="M0 0L48 48" stroke="#7addd3" stroke-width="14"/>
+      <circle cx="48" cy="48" r="30" fill="#0c2837" stroke="currentColor" stroke-width="3"/>
+      <circle cx="48" cy="48" r="21" fill="none" stroke="currentColor" stroke-dasharray="2 5" stroke-width="3"/>
+      <circle cx="48" cy="48" r="8" fill="currentColor"/>
+    </g>
+  </defs>
+  <rect width="1200" height="292" rx="20" fill="url(#bg)"/>
+  <rect width="1200" height="292" rx="20" fill="url(#dots)"/>
+  <g font-family="Arial,Helvetica,sans-serif" text-anchor="middle" font-weight="bold">
+    <g transform="translate(134 121)" stroke="#74edd8" fill="none">
+      <rect x="-91" y="-51" width="182" height="102" rx="15" stroke-width="4"/>
+      <rect x="-82" y="-42" width="164" height="84" rx="9" fill="#123747" stroke-opacity=".3"/>
+      <circle cx="-50" r="22" stroke-width="3"/><circle cx="50" r="22" stroke-width="3"/>
+      <circle cx="-50" cy="12" r="9" fill="#ffbf66" stroke="none"/><circle cx="50" r="9" fill="#ffbf66" stroke="none"/>
+      <path d="M-15 0H-5L0 5 5 0H15M-7-9H7M-7 13H7" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(600 121)">
+      <use href="#pins"/><use href="#pins" transform="rotate(90)"/><use href="#pins" transform="rotate(180)"/><use href="#pins" transform="rotate(270)"/>
+      <rect x="-56" y="-56" width="112" height="112" rx="10" fill="#0a1c29" stroke="#74edd8" stroke-width="4"/>
+      <circle cx="-40" cy="-39" r="4" fill="#ffbf66"/>
+      <text y="-5" fill="#dffbf8" font-size="25">ESP32</text>
+      <text y="33" fill="#74edd8" font-size="33">S3</text>
+    </g>
+    <g transform="translate(1062 121)">
+      <use href="#motor" color="#ffbf66"/><use href="#motor" color="#74edd8" transform="rotate(90)"/>
+      <use href="#motor" color="#ffbf66" transform="rotate(180)"/><use href="#motor" color="#74edd8" transform="rotate(270)"/>
+      <rect x="-26" y="-26" width="52" height="52" rx="10" fill="#0b4c56" stroke="#74edd8" stroke-width="3"/>
+      <path d="M-12 13L0-15 12 13 0 8Z" fill="#ffbf66"/>
+    </g>
+    <g fill="#f5fbff" font-size="31">
+      <text x="134" y="250">Mode 2</text>
+      <text x="600" y="250">400 Hz</text>
+      <text x="1062" y="250">4 × 8520</text>
+    </g>
+    <g stroke="#74edd8" stroke-width="4" fill="none" stroke-linejoin="round">
+      <path d="M260 91H478M711 121H756V95H792V143H830V95H866V121H935"/>
+      <path d="M262 153H488" stroke="#ffbf66" stroke-dasharray="10 8"/>
+    </g>
+    <path fill="#74edd8" d="M491 91L469 80V102Z M947 121L925 110V132Z"/>
+    <path fill="#ffbf66" d="M253 153L275 142V164Z"/>
+    <g font-size="30" fill="#74edd8">
+      <text x="373" y="66">13 B · 50 Hz</text>
+      <text x="373" y="199" fill="#ffca7a">19 B · 20 Hz</text>
+      <text x="829" y="66">PWM · 20 kHz</text>
+      <text x="829" y="199" fill="#c2dbe7">4 ch · 10 bit</text>
+    </g>
+    <text x="373" y="131" fill="#e1f1fa" font-size="25" letter-spacing="3">BLE</text>
+  </g>
+</svg>
